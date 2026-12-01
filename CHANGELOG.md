@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.18.1
+
+- The `telegram_send` description and the `dsh-telegram-send` help text the model reads no longer name the harness, so they read the same on any harness.
+
 ## 0.18.0
 
 - Extensions: another plugin can read each incoming message before the bot does, rewrite or refuse each Bot API call into a chat, keep a chat to finished messages without live drafts, and add slash commands, through `telegramTopics.extend()` (README, "Extensions"). The fake Host and Bot API the tests use are exported as `@soffits/dsh-telegram-bot/testing` for extensions' own tests.

@@ -1357,7 +1357,7 @@ export function apply(ctx, config) {
    */
   async function saveTelegramAttachment(message, signal) {
     const attachments = ctx.get('attachments')
-    if (attachments === undefined) throw new Error('DSH attachment store is unavailable')
+    if (attachments === undefined) throw new Error('the attachment store is unavailable')
     const spoken = spokenMediaOf(message)
     if (spoken !== undefined && message.document === undefined && !Array.isArray(message.photo)) return saveSpokenMedia(message, spoken, signal)
     if (message.sticker !== undefined && message.document === undefined && !Array.isArray(message.photo)) return saveSticker(message.sticker, signal)
@@ -6923,7 +6923,7 @@ export function apply(ctx, config) {
   /** Model-facing tool for sending into a topic; see sendToTopic. */
   const sendTool = {
     name: 'telegram_send',
-    description: 'Send a message, and optionally files, into a Telegram topic of the DSH Telegram bot, addressed by its numeric thread id. The message appears in the topic and is recorded in the session bound to that topic, files and pictures included, so it also shows there in the Web UI; that session reads it at its next step, and no turn is started. Use it to notify the user on Telegram. It goes to the chat that owns the thread; fails on a thread id the bot does not know.',
+    description: 'Send a message, and optionally files, into a Telegram topic of the Telegram bot, addressed by its numeric thread id. The message appears in the topic and is recorded in the session bound to that topic, files and pictures included, so it also shows there in the Web UI; that session reads it at its next step, and no turn is started. Use it to notify the user on Telegram. It goes to the chat that owns the thread; fails on a thread id the bot does not know.',
     parameters: {
       type: 'object',
       properties: {

@@ -20,7 +20,7 @@ const usage = `Usage: dsh-telegram-send --thread <thread-id> [--chat <chat-id>] 
                          [--no-wait] [--timeout <seconds>] [text...]
 
 Sends text (from the arguments, or from stdin when none are given) and files
-into a topic of the running DSH Telegram bot, addressed by its numeric thread
+into a topic of the running Telegram bot, addressed by its numeric thread
 id (/id in the topic shows it). The message is also recorded in the session
 bound to that topic, without starting a turn. Long text is split into several
 Telegram messages. Files are shown by type: pictures inline, GIFs as
@@ -30,8 +30,8 @@ animations, audio and video in Telegram's players, anything else as a document.
                          topic with that thread id (the bot otherwise uses the
                          chat it saw the thread in)
   --job <name>           name of the job or script sending it
-  --from-session <id>    DSH session sending it; defaults to $DSH_SESSION_ID
-                         (set inside DSH sessions), --from-session '' for none
+  --from-session <id>    session sending it; defaults to $DSH_SESSION_ID
+                         (set inside agent sessions), --from-session '' for none
   --from <label>         free-form sender label, used when neither is given
   --format <format>      how the text is written: markdown (default, converted
                          for Telegram), html (Telegram HTML) or plain

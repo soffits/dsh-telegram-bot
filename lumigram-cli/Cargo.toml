@@ -1,0 +1,18 @@
+[package]
+name = "lumigram-pgp"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+description = "Lumigram's OpenPGP core as a command, for bots that talk to Lumigram's encrypted chats"
+publish = false
+
+# Lumigram's own crate at the commit in LUMIGRAM_COMMIT, fetched into core/ by build.sh.
+[dependencies]
+lumigram_pgp = { path = "core/Lumigram/LumigramPGP/rust" }
+serde_json = "1"
+zeroize = "1.8"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+panic = "unwind"

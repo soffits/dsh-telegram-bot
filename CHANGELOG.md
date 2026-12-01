@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.17.0
+
+- Encrypted private chats with Lumigram users: their key message is answered with the bot's, their encrypted texts and files are decrypted before they reach the session (marked, with whether the signature checked out), and everything the bot sends there leaves as Lumigram's OpenPGP messages and media, or not at all. `/pgp` shows the state, the safety code and marks a key verified. Built on Lumigram's own OpenPGP library through `lumigram-pgp` (`lumigram-cli/`); off until `lumigramProgram` and `lumigramKeyFile` are set.
+
 ## 0.16.0
 
 - `/stop` keeps the messages the agent has not seen yet, as the Web UI's stop button does, and they get a turn of their own; it used to drop them, including one sent a moment before the stop. `/clear` still drops them. The bot's own queue (`busyMessages: queue`) is kept the same way.

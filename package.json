@@ -1,6 +1,6 @@
 {
   "name": "@soffits/dsh-telegram-bot",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "Telegram sessions, topics, model controls and approvals for DeepSeek Harness.",
   "type": "module",
   "main": "./index.js",
@@ -24,6 +24,14 @@
     "README.md",
     "CREDITS.md",
     "docs",
+    "lumigram-cli/build.sh",
+    "lumigram-cli/Cargo.toml",
+    "lumigram-cli/Cargo.lock",
+    "lumigram-cli/LICENSE",
+    "lumigram-cli/LUMIGRAM_COMMIT",
+    "lumigram-cli/rust-toolchain.toml",
+    "lumigram-cli/rustfmt.toml",
+    "lumigram-cli/src",
     "src",
     "MAINTAINING.md"
   ],

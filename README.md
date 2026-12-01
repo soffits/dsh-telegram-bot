@@ -61,6 +61,7 @@ BotFather: **Bot Settings → Threaded mode → Enable**. Leave **Disallow users
 - `/fork [name]` creates a DSH session fork in a new Telegram topic; without a name it uses the previous title plus the branch number.
 - The session picker also has **🔀 Continue in Telegram fork**; automatic fork topics end with `(N)`.
 - **▶️ Continue in Telegram** from All opens a fresh topic for the session. From inside a topic it continues in that topic. The previous topic stays in Telegram and can be deleted manually; reusing it from All is unsafe because Telegram can keep accepting messages for a topic deleted in the client.
+- Encrypted private chats with people who use [Lumigram](https://github.com/Lumysia/Lumigram): Telegram carries only OpenPGP ciphertext between them and the bot. See [Encrypted chats with Lumigram](#encrypted-chats-with-lumigram).
 - English and Russian bot messages.
 - Bot token stays in the DSH credential store.
 
@@ -113,6 +114,9 @@ Restart `dsh web` after installing or updating the plugin. Then open **Settings 
 | `userNamesFile` | JSON file with more such names, re-read when it changes; `userNames` wins |
 | `userNamesKey` | Key of the id → name object inside `userNamesFile`; empty means the whole file is the map |
 | Bot language | `en` (default) or `ru` |
+| `lumigramProgram` | Path of the `lumigram-pgp` program for [encrypted chats](#encrypted-chats-with-lumigram); empty (default) turns them off |
+| `lumigramKeyFile` | Path of the bot's armored OpenPGP secret key file |
+| `lumigramPassphraseFile` | Path of a file holding that key's passphrase (its first line); empty for a key without one |
 | Enable bot | Start or pause Telegram polling |
 
 The voice fields, the name fields, `timeZone`, `controlChat` and `busyMessages` have no controls on the settings page yet; set them in the profile's `cordis.patch.yml` under the `telegram-bot` row's `config`.
@@ -244,6 +248,58 @@ Voice messages, audio files and round video messages (also when replied to or fo
     transcribeCommand: ["/usr/local/bin/transcribe", "--language", "auto", "{file}"]
 ```
 
+## Encrypted chats with Lumigram
+
+[Lumigram](https://github.com/Lumysia/Lumigram) is a Telegram client for iOS that encrypts chats with OpenPGP. With this set up, someone who uses Lumigram can tap the lock in their private chat with your bot, and from then on their messages and the bot's replies travel through Telegram as ciphertext only.
+
+### What it protects, and what it doesn't
+
+It hides what you write from Telegram's servers and from anyone who reads them. It does not hide it from the machine that runs DSH: the bot decrypts every message there, the session keeps the plain text (the Web UI shows it), DSH's logs can hold it, and the model provider receives it like any other prompt. Telegram still sees who talks to the bot, when, and how much. Use it to keep Telegram out, not as a promise about the rest.
+
+### Set it up
+
+1. Build `lumigram-pgp`, a small command made from Lumigram's own OpenPGP library (its Rust crate, pinned to one commit in `lumigram-cli/LUMIGRAM_COMMIT`), so keys, messages and limits are exactly the app's. You need git and [rustup](https://rustup.rs); the script fetches only that crate and builds it with the pinned toolchain:
+
+   ```bash
+   lumigram-cli/build.sh ~/.local/bin
+   ```
+
+   The same commit, lock file and toolchain give the same binary. `lumigram-cli` is GPL-2.0-or-later, since Lumigram's library is; the plugin only runs it as a separate program.
+
+2. Give the bot an OpenPGP key. An existing Ed25519/Cv25519 key works (its fingerprint stays; the post-quantum part is derived from it the way Lumigram does when you import a key into the app). To make a new one:
+
+   ```bash
+   echo '{"op":"generate","userId":"My Bot","secretKeyOutFile":"/path/to/bot-secret.asc"}' | lumigram-pgp
+   ```
+
+   Keep the key file (and a passphrase file, if the key has a passphrase) readable only by the user DSH runs as. `lumigram-pgp` reads them itself; the plugin passes only their paths, so the key never goes through DSH, its logs or a model.
+
+3. Set `lumigramProgram`, `lumigramKeyFile` and, for a protected key, `lumigramPassphraseFile`:
+
+   ```yaml
+   - id: telegram-bot
+     config:
+       lumigramProgram: /home/me/.local/bin/lumigram-pgp
+       lumigramKeyFile: /home/me/.secrets/bot-secret.asc
+       lumigramPassphraseFile: /home/me/.secrets/bot-passphrase
+   ```
+
+Only people the bot already answers (**Allowed users**) can start an encrypted chat, and only in a private chat; groups stay plain.
+
+### Using it from Lumigram
+
+- Tap the lock in your chat with the bot and agree to invite it. Your key goes to the chat; the bot keeps it and answers with its own key message, and Lumigram switches the chat to Encrypted. Your invitation is the consent; nothing is set up on the bot's side per chat.
+- From then on the bot answers the way you last wrote: encrypted messages get encrypted replies, and once you turn the lock off (Lumigram sends nothing when you do), your next plain message makes its replies plain too. Turning the lock on again works the same way. Messages the bot sends on its own (scheduled jobs, `telegram_send`) follow the same state.
+- Text is one encrypted message, or one `encrypted.pgp` file Lumigram shows as a normal text bubble when it is too long for one message (post-quantum encryption makes messages large, so this happens from a few hundred characters). It is never split. Formatting is dropped, as Lumigram drops it.
+- Files, pictures and voice messages the bot sends go as Lumigram's encrypted media (one `encrypted.pgp` document, its name, kind and caption in signed notations), and stickers as encrypted stickers. Videos go as files. Your encrypted photos, files and voice messages reach the agent decrypted, like plain ones (voice is transcribed).
+- The agent sees each decrypted message with a line such as `[🔒 encrypted (post-quantum), signature verified]`, or a warning when the signature is missing, from another key, or made for another chat.
+- In an encrypted chat the topic shows "typing…" and then the answer: no live draft, thinking, tool-call or subagent messages, since each update would be another, mostly too large, ciphertext. Choices in `ask_user_question` are listed in the (encrypted) text and the buttons are numbered, because button labels can't be encrypted. Topics the bot creates there are named `🔒 Session`; a name you give a topic yourself is visible to Telegram.
+- If your key changes, the bot uses the new one at once and notes the change in the session, as Signal does. A key your previous key vouched for (Lumigram's Rotate My Key, or a new device) takes over quietly.
+
+### Verifying
+
+`/pgp` shows the chat's state and both fingerprints. `/pgp code` shows the 60-digit safety code to compare with **Verify** on the chat's Encryption screen in Lumigram; after comparing, `/pgp verified` marks your key verified and sends Lumigram a signed "key verified" note. The code only proves something when you read one of the two copies somewhere Telegram doesn't carry, for example in the DSH Web UI, where `/pgp code` also records it in the session. QR verification needs a camera on the bot's side, so it isn't possible, and emoji verification is declined (the bot answers Lumigram's request with a cancel, so the app stops waiting): its emoji would reach you through Telegram too. `/pgp key` sends the bot's key again, `/pgp forget` forgets yours.
+
 ## Plugins page
 
 The plugin page is informational. It points to **Settings → Telegram** and lists the manual configuration files. Use the bundle switch there to enable or disable the plugin; **Enable bot** is a soft pause that keeps the plugin loaded but stops polling.
@@ -301,6 +357,7 @@ Do not put the token in `cordis.patch.yml`.
 - Group and channel chats require an entry in **Allowed chats**.
 - Do not run two pollers with the same token; Telegram returns `409 Conflict`.
 - A DSH plugin runs in-process with the Host. Install only source you trust.
+- Encrypted chats keep Telegram from reading messages, not the DSH host, its logs or the model provider; see [Encrypted chats with Lumigram](#encrypted-chats-with-lumigram).
 
 ## Development
 
@@ -317,7 +374,7 @@ npm test
 
 ## License
 
-MIT
+MIT, except `lumigram-cli/`, which is GPL-2.0-or-later because the Lumigram library it is built from is.
 
 ## Credits
 

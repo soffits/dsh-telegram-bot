@@ -74,6 +74,7 @@ import {
   routeMessage,
   wrapThinkingLines,
   splitAnswerText,
+  telegramToPlain,
   toTelegramMarkdown,
   toolArg,
 } from './formatting.js'
@@ -90,6 +91,7 @@ import { spokenMediaOf } from './voice.js'
 import { createStickerLibrary, describeSticker, STICKER_PREVIEW_DIR } from './stickers.js'
 import { composePrompt, describeForward, DOWNLOAD_LIMIT_BYTES, downloadableFile, isForwarded, messageBody, repliedMessage, replyReference } from './message-context.js'
 import { createSentLog } from './sent-log.js'
+import { MEDIA_FILE_NAME, MEDIA_MIME_TYPE, createLumigram, createLumigramStore, createPgpCli, groupedFingerprint, imageSize, mediaDetails, sasCancelText } from './lumigram.js'
 import { ACTION_PREFIX, actionKeyboard, checkActions, createActionStore, outcomeKeyboard, parseActionData, pressEvent } from './actions.js'
 import { catalogKey, modelByKey, pageOf, providerByKey } from './models.js'
 import {
@@ -177,6 +179,37 @@ export function apply(ctx, config) {
   const promptSenders = new Map()
   const principals = createPrincipalTagger()
   let reportedTimeZoneError
+  /** Lumigram's encrypted chats: per-chat keys and modes (src/lumigram.js). */
+  const lumigramStore = createLumigramStore({ onError: (error) => reportError('lumigram', error) })
+  const lumigramReady = lumigramStore.load()
+  /** The engine for the configured program and key files, made again when they change. */
+  let lumigramEngine
+  /** Decrypted messages, with the line that tells the agent how they arrived. */
+  const lumigramMarks = new WeakMap()
+
+  /**
+   * The encrypted-chat engine, or undefined while `lumigramProgram` or
+   * `lumigramKeyFile` is not set.
+   */
+  function lumigramOf() {
+    const program = String(readLive(config.lumigramProgram, '') ?? '').trim()
+    const secretKeyFile = String(readLive(config.lumigramKeyFile, '') ?? '').trim()
+    const passphraseFile = String(readLive(config.lumigramPassphraseFile, '') ?? '').trim()
+    if (program.length === 0 || secretKeyFile.length === 0) return undefined
+    const id = [program, secretKeyFile, passphraseFile].join('\n')
+    if (lumigramEngine?.id !== id) {
+      lumigramEngine = {
+        id,
+        engine: createLumigram({ cli: createPgpCli({ program, secretKeyFile, passphraseFile }), store: lumigramStore, botId: () => me?.id }),
+      }
+    }
+    return lumigramEngine.engine
+  }
+
+  /** Whether what the bot sends to this chat must leave encrypted. */
+  function encryptsChat(chatId) {
+    return lumigramOf()?.encrypts(chatId) === true
+  }
 
   /**
    * Persist the chat → session mapping atomically.
@@ -760,14 +793,107 @@ export function apply(ctx, config) {
   }
 
   /**
-   * Call one Bot API method. Errors carry Telegram's description, never the
-   * token or the request URL.
+   * Call one Bot API method. In a chat whose replies are encrypted
+   * (Lumigram), content leaves only encrypted: see `callEncrypted`.
+   * @param method - Bot API method.
+   * @param payload - JSON body.
+   * @param signal - runtime lifetime.
+   * @param timeoutMs - socket inactivity bound.
+   * @param encoded - a prepared upload body (`{ body, contentType, sealed }`).
+   * @returns the method result.
+   */
+  async function call(method, payload, signal, timeoutMs = 30_000, encoded) {
+    const chatId = payload !== null && typeof payload === 'object' && method !== 'getUpdates' ? payload.chat_id : undefined
+    if (chatId !== undefined && lumigramOf() !== undefined) {
+      await lumigramReady
+      if (encryptsChat(chatId)) return callEncrypted(method, payload, signal, timeoutMs, encoded)
+    }
+    return callTelegram(method, payload, signal, timeoutMs, encoded)
+  }
+
+  /** Bot API methods that carry nothing a person wrote or the agent said. */
+  const CONTENT_FREE_METHODS = new Set([
+    'sendChatAction', 'deleteMessage', 'deleteMessages', 'setMessageReaction', 'answerCallbackQuery',
+    'editMessageReplyMarkup', 'pinChatMessage', 'unpinChatMessage', 'unpinAllChatMessages', 'getChat',
+    'getFile', 'deleteForumTopic', 'closeForumTopic', 'reopenForumTopic',
+    // A topic's name is the one the person typed (/rename); topics the bot creates get a plain name below.
+    'editForumTopic',
+  ])
+
+  /**
+   * One Bot API call into a chat whose replies are encrypted, the way
+   * Lumigram sends: text as one OpenPGP message, or as one encrypted file when
+   * it doesn't fit; files and stickers as encrypted media; formatting dropped.
+   * Anything else that carries content is refused rather than sent plain.
+   * @returns the method result, as the plain call would return it.
+   */
+  async function callEncrypted(method, payload, signal, timeoutMs, encoded) {
+    const lumigram = lumigramOf()
+    const chatId = payload.chat_id
+    if (encoded !== undefined) {
+      if (encoded.sealed === true) return callTelegram(method, payload, signal, timeoutMs, encoded)
+      throw new Error(`${method} was not sent: this chat is encrypted`)
+    }
+    if (CONTENT_FREE_METHODS.has(method)) return callTelegram(method, payload, signal, timeoutMs)
+    if (method === 'createForumTopic') {
+      return callTelegram(method, { ...payload, name: `🔒 ${tr('Session', 'Сессия')}` }, signal, timeoutMs)
+    }
+    const target = {
+      ...(payload.message_thread_id === undefined ? {} : { message_thread_id: payload.message_thread_id }),
+      ...(payload.direct_messages_topic_id === undefined ? {} : { direct_messages_topic_id: payload.direct_messages_topic_id }),
+    }
+    const extra = {
+      ...(payload.disable_notification === undefined ? {} : { disable_notification: payload.disable_notification }),
+      ...(payload.reply_parameters === undefined ? {} : { reply_parameters: payload.reply_parameters }),
+      ...(payload.reply_markup === undefined ? {} : { reply_markup: payload.reply_markup }),
+    }
+    if (method === 'sendMessage' || method === 'editMessageText') {
+      const sealed = await lumigram.sealText(chatId, telegramToPlain(payload.text, payload.parse_mode).trimEnd())
+      if (sealed.armored === undefined) {
+        // Lumigram never splits a text: one that doesn't fit one message is one encrypted file.
+        if (method === 'editMessageText') throw new Error('Bad Request: MESSAGE_TOO_LONG (an encrypted edit must fit one message)')
+        await sendPendingKey(chatId, target, signal)
+        return postFile('sendDocument', chatId, target, 'document', { name: MEDIA_FILE_NAME, data: sealed.file }, signal, { extra, contentType: MEDIA_MIME_TYPE, sealed: true })
+      }
+      if (method === 'sendMessage') await sendPendingKey(chatId, target, signal)
+      const { text: _text, parse_mode: _mode, entities: _entities, link_preview_options: _preview, ...rest } = payload
+      return callTelegram(method, { ...rest, text: sealed.armored, link_preview_options: { is_disabled: true } }, signal, timeoutMs)
+    }
+    if (method === 'sendSticker') {
+      // Lumigram shows an encrypted sticker from the file itself; Telegram stickers are 512 px on their long side.
+      const info = await callTelegram('getFile', { file_id: payload.sticker }, signal)
+      const data = await downloadTelegramFile(payload.sticker, signal)
+      const extension = extname(String(info?.file_path ?? '')).toLowerCase() || '.webp'
+      const details = {
+        kind: 'sticker',
+        mimeType: extension === '.tgs' ? 'application/x-tgsticker' : extension === '.webm' ? 'video/webm' : 'image/webp',
+        ...(imageSize(data) ?? { width: 512, height: 512 }),
+      }
+      const file = await lumigram.sealFile(chatId, { name: `sticker${extension}`, data, details })
+      await sendPendingKey(chatId, target, signal)
+      return postFile('sendDocument', chatId, target, 'document', { name: MEDIA_FILE_NAME, data: file }, signal, { extra, contentType: MEDIA_MIME_TYPE, sealed: true })
+    }
+    throw new Error(`${method} was not sent: this chat is encrypted`)
+  }
+
+  /**
+   * Our key message, sent before the first message encrypted with a key of
+   * ours the chat has not had yet (it gained its post-quantum part).
+   */
+  async function sendPendingKey(chatId, target, signal) {
+    const text = await lumigramOf().pendingKeyMessage(chatId, tr)
+    if (text !== undefined) await callTelegram('sendMessage', { chat_id: chatId, ...target, text, link_preview_options: { is_disabled: true } }, signal)
+  }
+
+  /**
+   * Call one Bot API method as it is. Errors carry Telegram's description,
+   * never the token or the request URL.
    * @param method - Bot API method.
    * @param payload - JSON body.
    * @param signal - runtime lifetime.
    * @returns the method result.
    */
-  async function call(method, payload, signal, timeoutMs = 30_000, encoded) {
+  async function callTelegram(method, payload, signal, timeoutMs = 30_000, encoded) {
     const token = await resolveToken()
     if (token === undefined) throw new Error('TELEGRAM_BOT_TOKEN is not configured')
     if (process.env.NODE_ENV !== 'test' && payload !== null && typeof payload === 'object' && payload.chat_id !== undefined && method !== 'getUpdates') {
@@ -956,7 +1082,10 @@ export function apply(ctx, config) {
    */
   async function publishCommands(signal) {
     const language = botLanguage()
-    const commands = language === 'ru' ? BOT_COMMANDS_RU : BOT_COMMANDS
+    const commands = [
+      ...(language === 'ru' ? BOT_COMMANDS_RU : BOT_COMMANDS),
+      ...(lumigramOf() === undefined ? [] : [{ command: 'pgp', description: tr('Encrypted messages (Lumigram): status, safety code', 'Шифрование (Lumigram): статус, код безопасности') }]),
+    ]
     try {
       await call('setMyCommands', { commands, scope: { type: 'default' } }, signal, 15_000)
       if (language === 'ru') {
@@ -1097,6 +1226,9 @@ export function apply(ctx, config) {
    * @returns exact bytes.
    */
   async function downloadTelegramFile(fileId, signal) {
+    // A file that arrived encrypted is already here, decrypted (see `openEncrypted`).
+    const decrypted = lumigramOf()?.takeFile(fileId)
+    if (decrypted !== undefined) return decrypted
     const token = await resolveToken()
     if (token === undefined) throw new Error('TELEGRAM_BOT_TOKEN is not configured')
     const info = await call('getFile', { file_id: fileId }, signal)
@@ -1603,6 +1735,10 @@ export function apply(ctx, config) {
       const detail = question.detail.length > 3000 ? `${question.detail.slice(0, 2999)}…` : question.detail
       lines.push('', detail)
     }
+    // Button labels can't be encrypted: in an encrypted chat the choices are in the text and the buttons are numbers.
+    if (encryptsChat(pending.chatId)) {
+      for (const [index, option] of (question.options ?? []).slice(0, 8).entries()) lines.push(`${index + 1}. ${option.label}`)
+    }
     lines.push('', `_${tr('Question', 'Вопрос')} ${pending.index + 1}/${pending.questions.length}_`)
     if (pending.awaitingCustom) lines.push(`**${tr('Reply to this message with your answer.', 'Ответь на это сообщение своим вариантом.')}**`)
     else if ((question.options ?? []).length === 0) lines.push(`**${tr('Reply to this message with your answer.', 'Ответь на это сообщение своим вариантом.')}**`)
@@ -1619,7 +1755,8 @@ export function apply(ctx, config) {
     const rows = []
     for (const [index, option] of (question.options ?? []).slice(0, 8).entries()) {
       const mark = pending.selected.has(option.label) ? '✅ ' : ''
-      rows.push([{ text: `${mark}${shortLabel(option.label, 50)}`, callback_data: `q:${pending.id}:${index}` }])
+      const label = encryptsChat(pending.chatId) ? String(index + 1) : shortLabel(option.label, 50)
+      rows.push([{ text: `${mark}${label}`, callback_data: `q:${pending.id}:${index}` }])
     }
     if (question.multiSelect === true) {
       rows.push([{ text: tr('✅ Done', '✅ Готово'), callback_data: `q:${pending.id}:done` }])
@@ -2176,6 +2313,9 @@ export function apply(ctx, config) {
   async function flushChat(chat) {
     // A goal round being adopted is still sending its placeholders.
     if (chat.done || chat.adopting) return
+    // Encrypted chats get the finished answer only (see `encryptsChat`): each
+    // live edit would be a new ciphertext, most of them too large to edit in.
+    if (encryptsChat(chat.chatId)) return
     // A mirrored turn has no "Generating" placeholder, and a turn whose reply
     // was split by a message sent into it has none below that message; their
     // first flush sends the answer message.
@@ -2304,7 +2444,7 @@ export function apply(ctx, config) {
    */
   async function flushThinking(chat) {
     return queueAuxEdit(chat, 'thinkingEdit', 'thinking-edit', async () => {
-      if (chat.adopting) return
+      if (chat.adopting || encryptsChat(chat.chatId)) return
       // The answer message is the important stream. Do not put reasoning edits
       // in front of an answer edit that is waiting on Telegram.
       if (chat.answerFlushing || (chat.editTimer !== null && chat.text.length > 0)) return
@@ -2364,7 +2504,7 @@ export function apply(ctx, config) {
 
   async function flushTool(chat) {
     return queueAuxEdit(chat, 'toolEdit', 'tool-edit', async () => {
-      if (chat.done || chat.adopting || chat.tools.length === 0) return
+      if (chat.done || chat.adopting || chat.tools.length === 0 || encryptsChat(chat.chatId)) return
       // Same priority rule as reasoning: a live answer must not queue behind
       // tool display edits.
       if (chat.answerFlushing || (chat.editTimer !== null && chat.text.length > 0)) return
@@ -2534,8 +2674,14 @@ export function apply(ctx, config) {
       // An empty answer placeholder would only add noise under the sticker.
       if (messageId !== null) await deleteMessage(chat.chatId, chat.threadId, messageId)
     } else if (text.length > 0 || source !== 'mirror' || messageId !== null) {
-      const chunks = splitAnswerText(text.length > 0 ? text : tr('✅ Done.', '✅ Готово.'))
-      if (messageId !== null) {
+      const answer = text.length > 0 ? text : tr('✅ Done.', '✅ Готово.')
+      // Lumigram never splits a message: an encrypted answer is one message or one file.
+      const encrypted = encryptsChat(chat.chatId)
+      const chunks = encrypted ? [answer] : splitAnswerText(answer)
+      if (messageId !== null && encrypted) {
+        await deleteMessage(chat.chatId, chat.threadId, messageId)
+        await sendAnswer(chat.chatId, chunks[0], bridgeAbort.signal, chat.threadId)
+      } else if (messageId !== null) {
         const edited = await editAnswer(chat.chatId, messageId, chunks[0], bridgeAbort.signal, chat.threadId)
         if (!edited) await sendAnswer(chat.chatId, chunks[0], bridgeAbort.signal, chat.threadId)
       } else {
@@ -3030,9 +3176,11 @@ export function apply(ctx, config) {
     // The goal panel is a normal per-topic message placed immediately before
     // the generation placeholder; it is not pinned.
     await showGoalBeforeTurn(chat)
-    const answer = await sendPlain(chat.chatId, tr('⏳ Generating…', '⏳ Генерирую…'), bridgeAbort.signal, chat.threadId)
+    // An encrypted chat shows "typing…" and then the answer, without placeholders to edit.
+    const live = !encryptsChat(chat.chatId)
+    const answer = live ? await sendPlain(chat.chatId, tr('⏳ Generating…', '⏳ Генерирую…'), bridgeAbort.signal, chat.threadId) : undefined
     chat.messageId = answer?.message_id ?? null
-    if (readLive(config.showThinking, true) === true) {
+    if (live && readLive(config.showThinking, true) === true) {
       const thinking = await sendPlain(chat.chatId, '💭 Thinking…', bridgeAbort.signal, chat.threadId)
       chat.thinkingMessageId = thinking?.message_id ?? null
     }
@@ -3125,14 +3273,15 @@ export function apply(ctx, config) {
         chat.adopting = false
         return
       }
-      const answer = await sendPlain(chat.chatId, tr('⏳ Generating…', '⏳ Генерирую…'), bridgeAbort.signal, chat.threadId)
+      const live = !encryptsChat(chat.chatId)
+      const answer = live ? await sendPlain(chat.chatId, tr('⏳ Generating…', '⏳ Генерирую…'), bridgeAbort.signal, chat.threadId) : undefined
       if (chat.done || chat.turnSource !== 'goal' || chat.turnEpoch !== epoch) {
         chat.adopting = false
         if (answer?.message_id !== undefined) await deleteMessage(chat.chatId, chat.threadId, answer.message_id)
         return
       }
       chat.messageId = answer?.message_id ?? null
-      if (readLive(config.showThinking, true) === true) {
+      if (live && readLive(config.showThinking, true) === true) {
         const thinking = await sendPlain(chat.chatId, '💭 Thinking…', bridgeAbort.signal, chat.threadId)
         if (chat.done || chat.turnSource !== 'goal' || chat.turnEpoch !== epoch) {
           chat.adopting = false
@@ -3832,7 +3981,8 @@ export function apply(ctx, config) {
 
   /**
    * Upload one local file into a topic, shown the way its type suits
-   * (`uploadMethod`).
+   * (`uploadMethod`). In an encrypted chat it goes as Lumigram's encrypted
+   * media: one encrypted.pgp document whose signed notations say what it is.
    * @param chatId - target chat.
    * @param threadId - topic thread.
    * @param file - `{ name, data }`.
@@ -3843,35 +3993,61 @@ export function apply(ctx, config) {
    */
   async function uploadFile(chatId, threadId, file, signal, { asVoice = false, silent = false } = {}) {
     const { method, field } = uploadMethod(file.name, file.data.length, asVoice)
+    const target = topicTarget(chatId, threadId)
+    const extra = silent ? { disable_notification: true } : {}
+    if (lumigramOf() !== undefined) await lumigramReady
+    if (encryptsChat(chatId)) {
+      const data = await lumigramOf().sealFile(chatId, { name: file.name, data: file.data, details: mediaDetails(method, file) })
+      await sendPendingKey(chatId, target, signal)
+      return postFile('sendDocument', chatId, target, 'document', { name: MEDIA_FILE_NAME, data }, signal, { extra, contentType: MEDIA_MIME_TYPE, sealed: true })
+    }
+    return postFile(method, chatId, target, field, file, signal, { extra })
+  }
+
+  /**
+   * Send one file with a Bot API upload method.
+   * @param method - `sendDocument`, `sendPhoto`...
+   * @param chatId - target chat.
+   * @param target - topic fields from `topicTarget`.
+   * @param field - the method's file field.
+   * @param file - `{ name, data }`.
+   * @param signal - request lifetime.
+   * @param options - `extra`: more fields (objects go as JSON); `contentType`
+   *   of the file part; `sealed`: the file is encrypted already.
+   * @returns the Bot API message.
+   */
+  async function postFile(method, chatId, target, field, file, signal, { extra = {}, contentType = 'application/octet-stream', sealed = false } = {}) {
     const boundary = `----dsh-telegram-${randomUUID()}`
     const safeName = file.name.replace(/["\r\n]/gu, '_')
-    const formField = (name, value) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`
-    const bodyFor = (topicField, topicId) => {
-      const parts = [
-        formField('chat_id', chatId),
-        ...(topicField === undefined ? [] : [formField(topicField, topicId)]),
-        ...(silent ? [formField('disable_notification', 'true')] : []),
-        `--${boundary}\r\nContent-Disposition: form-data; name="${field}"; filename="${safeName}"\r\nContent-Type: application/octet-stream\r\n\r\n`,
-      ]
-      return Buffer.concat([
-        Buffer.from(parts.join(''), 'utf8'),
+    // An encrypted file stays the encrypted.pgp document Lumigram looks for.
+    if (sealed) extra = { ...extra, disable_content_type_detection: true }
+    const formField = (name, value) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${typeof value === 'object' ? JSON.stringify(value) : value}\r\n`
+    const encodedFor = (topicField, topicId) => ({
+      body: Buffer.concat([
+        Buffer.from([
+          formField('chat_id', chatId),
+          ...(topicField === undefined ? [] : [formField(topicField, topicId)]),
+          ...Object.entries(extra).map(([name, value]) => formField(name, value)),
+          `--${boundary}\r\nContent-Disposition: form-data; name="${field}"; filename="${safeName}"\r\nContent-Type: ${contentType}\r\n\r\n`,
+        ].join(''), 'utf8'),
         file.data,
         Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8'),
-      ])
-    }
-    const contentType = `multipart/form-data; boundary=${boundary}`
+      ]),
+      contentType: `multipart/form-data; boundary=${boundary}`,
+      sealed,
+    })
     // The JSON payload only names the chat and topic for pacing and error
     // handling (a topic Telegram reports gone is forgotten).
-    const upload = (target) => {
-      const [topicField, topicId] = Object.entries(target)[0] ?? []
-      return call(method, { chat_id: chatId, ...target }, signal, 120_000, { body: bodyFor(topicField, topicId), contentType })
+    const upload = (fields) => {
+      const [topicField, topicId] = Object.entries(fields)[0] ?? []
+      return call(method, { chat_id: chatId, ...fields }, signal, 120_000, encodedFor(topicField, topicId))
     }
-    const target = topicTarget(chatId, threadId)
     if (target.message_thread_id === undefined) return upload(target)
+    const threadId = target.message_thread_id
     try {
       // The first try names the chat only, so a rejected thread id is not
       // taken as a deleted topic before the direct-message retry.
-      return await call(method, { chat_id: chatId }, signal, 120_000, { body: bodyFor('message_thread_id', threadId), contentType })
+      return await call(method, { chat_id: chatId }, signal, 120_000, encodedFor('message_thread_id', threadId))
     } catch (error) {
       // Bot API 10 may reject message_thread_id for private-chat topics.
       if (!/message thread not found/i.test(messageOf(error))) {
@@ -4413,6 +4589,8 @@ export function apply(ctx, config) {
    */
   function postAgentStatus(chat, text) {
     const posted = (chat.answerEdit ?? Promise.resolve()).catch(() => {}).then(async () => {
+      // A live card is edited all the time; encrypted chats show no live displays.
+      if (encryptsChat(chat.chatId)) return undefined
       try {
         const result = await call('sendMessage', {
           chat_id: chat.chatId,
@@ -5275,6 +5453,163 @@ export function apply(ctx, config) {
    * @param type - Telegram update key, for diagnostics.
    * @returns resolves after the reply attempt.
    */
+  /**
+   * Opens one private-chat message for Lumigram's encrypted chats before the
+   * bot handles it: a key message is answered with ours, an encrypted text or
+   * file becomes the message it holds (`lumigramMarks` keeps how it arrived),
+   * and a plain message means the person's lock is off.
+   * @param message - Bot API message from an allowed private chat.
+   * @param signal - request lifetime.
+   * @param threadId - topic thread.
+   * @returns the message to handle (the same one when nothing was encrypted),
+   *   or undefined when it was handled here.
+   */
+  async function openEncrypted(message, signal, threadId) {
+    const lumigram = lumigramOf()
+    await lumigramReady
+    const chatId = message.chat.id
+    let seen
+    try {
+      seen = await lumigram.receive(message, { download: (fileId) => downloadTelegramFile(fileId, signal) })
+    } catch (error) {
+      reportError('lumigram', error)
+      seen = { type: 'failed', reason: error.code ?? 'internal' }
+    }
+    switch (seen.type) {
+      case 'message':
+        lumigramMarks.set(seen.message, seen.marker)
+        return seen.message
+      case 'key':
+        await answerKeyMessage(message, seen, signal, threadId)
+        return undefined
+      case 'sas':
+        // Emoji are compared over a channel the other side can't touch; a bot only has this chat.
+        if (seen.kind === 'start') {
+          await sendPlain(chatId, sasCancelText(seen.transaction), signal, threadId)
+          await sendPlain(chatId, tr('Emoji verification needs a person on the other phone. Compare the safety code instead: /pgp code', 'Проверка по эмодзи требует человека на втором телефоне. Сверь код безопасности: /pgp code'), signal, threadId)
+        }
+        return undefined
+      case 'verifiedNote':
+        if (seen.valid) await noteInTopic(chatId, threadId, `Lumigram: ${personOf(chatId)} marked my key as verified.`, 'Lumigram: they verified my key')
+        return undefined
+      case 'failed':
+        await sendPlain(chatId, seen.key
+          ? `🔑 ${tr('I could not use that key', 'Не получилось использовать этот ключ')} (${seen.reason}).`
+          : `🔒 ${tr('I could not open that encrypted message', 'Не получилось открыть это зашифрованное сообщение')} (${seen.reason}).`, signal, threadId)
+        return undefined
+      default:
+        // Plain bot commands come from the command menu, which an encrypted chat may still send plain.
+        if (seen.keepMode !== true && !/^\/\w/u.test(message.text ?? '')) await lumigram.notePlain(chatId)
+        return message
+    }
+  }
+
+  /**
+   * Their key message: ours goes back (their key message is their invitation,
+   * and the bot's answer is its consent), and a new or changed key is noted in
+   * the topic's session.
+   */
+  async function answerKeyMessage(message, seen, signal, threadId) {
+    const chatId = message.chat.id
+    const name = personOf(chatId)
+    const fingerprint = groupedFingerprint(seen.entry.key?.fingerprint ?? '')
+    if (seen.change === 'earlier') return
+    if (seen.change === 'revoked') {
+      await sendPlain(chatId, tr('🔑 Your key was revoked, so my replies here are not encrypted any more.', '🔑 Твой ключ отозван, поэтому мои ответы здесь больше не шифруются.'), signal, threadId)
+      await noteInTopic(chatId, threadId, `Lumigram: ${name} revoked their key ${fingerprint}; replies in this chat are plain again.`, 'Lumigram: their key was revoked')
+      return
+    }
+    const text = await lumigramOf().keyMessage(chatId, tr)
+    await callTelegram('sendMessage', { chat_id: chatId, ...topicTarget(chatId, threadId), text, link_preview_options: { is_disabled: true } }, signal)
+    if (seen.change === 'new') {
+      await noteInTopic(chatId, threadId, `Lumigram: ${name} turned on encrypted messages in this Telegram chat and my key went back to them. Their key: ${fingerprint}${seen.entry.key?.pq ? ' (post-quantum)' : ''}. Messages in this chat are now encrypted while they write encrypted; Telegram carries only ciphertext, the text still reaches this session.`, 'Lumigram: encrypted chat started')
+    } else if (seen.change === 'switched') {
+      await noteInTopic(chatId, threadId, `Lumigram: ${name}'s key changed from ${groupedFingerprint(seen.previous?.fingerprint ?? '')} to ${fingerprint}, and the old key did not vouch for the new one. It is used from now on, as Signal does; it is no longer marked verified. /pgp code shows the new safety code to compare.`, 'Lumigram: their key changed')
+    }
+  }
+
+  /**
+   * Record a note in the session of a topic, if it has one.
+   * @param chatId - Telegram chat.
+   * @param threadId - topic thread.
+   * @param text - note for the model and for search.
+   * @param summary - one-line label the Web UI shows.
+   */
+  async function noteInTopic(chatId, threadId, text, summary) {
+    const sessionId = state.threads[`${chatId}:${threadId}`]
+    if (typeof sessionId !== 'string') return
+    const chat = await chatFor(chatId, threadId)
+    if (chat.sessionId !== sessionId) return
+    const agent = ctx.get('agents')?.get(sessionId) ?? await ensureAgent(chat).catch(() => undefined)
+    if (agent?.session !== undefined) recordNote(agent, text, summary)
+  }
+
+  /**
+   * `/pgp`: the chat's encryption status; `code` the safety code; `verified`
+   * marks their key verified after comparing it; `key` sends our key again;
+   * `forget` forgets their key.
+   */
+  async function pgpCommand(chat, threadId, sub, signal) {
+    const lumigram = lumigramOf()
+    const reply = (text) => sendPlain(chat.id, text, signal, threadId)
+    if (lumigram === undefined) {
+      await reply(tr('Encrypted messages are off: lumigramProgram and lumigramKeyFile are not set.', 'Шифрование выключено: не заданы lumigramProgram и lumigramKeyFile.'))
+      return
+    }
+    if (chat.type !== 'private') {
+      await reply(tr('Encrypted messages work in private chats only.', 'Шифрование работает только в личных чатах.'))
+      return
+    }
+    await lumigramReady
+    const entry = lumigram.entry(chat.id)
+    let own
+    try {
+      own = await lumigram.ownKey()
+    } catch (error) {
+      await reply(`🔒 ${tr('My key cannot be used', 'Мой ключ нельзя использовать')}: ${messageOf(error)}`)
+      return
+    }
+    if (sub === 'key') {
+      const text = await lumigram.keyMessage(chat.id, tr)
+      await callTelegram('sendMessage', { chat_id: chat.id, ...topicTarget(chat.id, threadId), text, link_preview_options: { is_disabled: true } }, signal)
+      return
+    }
+    if (sub === 'forget') {
+      await lumigram.forget(chat.id)
+      await reply(tr('I forgot your key; my replies here are plain. To start again, use Send My Key Again in Lumigram (the chat\'s Encryption screen, Advanced).', 'Твой ключ забыт; мои ответы здесь без шифрования. Чтобы начать снова, нажми Send My Key Again в Lumigram (экран Encryption чата, Advanced).'))
+      return
+    }
+    if (entry.key === undefined) {
+      await reply(tr('No key from you yet. Tap the lock in Lumigram in this chat to start encrypted messages.', 'Твоего ключа ещё нет. Нажми на замок в Lumigram в этом чате, чтобы включить шифрование.'))
+      return
+    }
+    if (sub === 'code') {
+      const code = await lumigram.safetyCode(chat.id)
+      await reply(`${tr('Safety code (compare it with Verify on this chat\'s Encryption screen in Lumigram)', 'Код безопасности (сверь с Verify на экране Encryption этого чата в Lumigram)')}:\n\n${code}\n\n${tr('It proves something only if you read one of the two copies somewhere Telegram does not carry, such as the DSH Web UI, where this session has it too.', 'Он что-то доказывает, только если одну из копий прочитать там, где нет Telegram, например в DSH Web UI: в этой сессии он тоже есть.')}`)
+      await noteInTopic(chat.id, threadId, `Lumigram safety code for this chat with ${personOf(chat.id)}: ${code}`, 'Lumigram safety code')
+      return
+    }
+    if (sub === 'verified') {
+      await lumigram.update(chat.id, (e) => {
+        e.verified = true
+        delete e.replaced
+      })
+      // The note holds only the two public fingerprints, signed. Encrypted it would not fit one message once
+      // post-quantum, and Lumigram reads such a note only from a message, so it goes as it is.
+      await callTelegram('sendMessage', { chat_id: chat.id, ...topicTarget(chat.id, threadId), text: await lumigram.verifiedNoteFromUs(chat.id), link_preview_options: { is_disabled: true } }, signal)
+      await reply(tr('Marked your key verified. If it changes, I will say so.', 'Твой ключ отмечен как проверенный. Если он изменится, я скажу.'))
+      return
+    }
+    const lines = [
+      `🔒 ${tr('Encrypted messages (Lumigram)', 'Шифрование (Lumigram)')}: ${lumigram.encrypts(chat.id) ? tr('my replies here are encrypted', 'мои ответы здесь зашифрованы') : tr('my replies here are plain (your last message was)', 'мои ответы здесь без шифрования (как твоё последнее сообщение)')}`,
+      `${tr('Your key', 'Твой ключ')}: ${groupedFingerprint(entry.key.fingerprint)}${entry.key.pq ? ' (post-quantum)' : ''}${entry.verified ? ` ✅ ${tr('verified', 'проверен')}` : ''}${entry.revoked ? ` ⚠️ ${tr('revoked', 'отозван')}` : ''}`,
+      `${tr('My key', 'Мой ключ')}: ${groupedFingerprint(own.fingerprint)}${own.pq ? ' (post-quantum)' : ''}`,
+      '',
+      tr('/pgp code: safety code · /pgp verified: mark your key verified · /pgp key: my key again · /pgp forget: forget your key', '/pgp code: код безопасности · /pgp verified: отметить ключ проверенным · /pgp key: мой ключ ещё раз · /pgp forget: забыть твой ключ'),
+    ]
+    await reply(lines.join('\n'))
+  }
+
   async function handleMessage(message, signal, type = 'message') {
     const text = message.text
     const from = message.from
@@ -5349,6 +5684,12 @@ export function apply(ctx, config) {
       }
       return
     }
+    // An encrypted message (Lumigram) is opened first; the rest of the bot sees what it says.
+    if (chat.type === 'private' && type !== 'edited_message' && !lumigramMarks.has(message) && lumigramOf() !== undefined) {
+      const opened = await openEncrypted(message, signal, threadId)
+      if (opened === undefined) return
+      if (opened !== message) return handleMessage(opened, signal, type)
+    }
 
     const chatState = await chatFor(chat.id, threadId)
     // Forwarded text is content, never an answer to a pending question or a command.
@@ -5422,10 +5763,14 @@ export function apply(ctx, config) {
               ? `${tr('To start a conversation, create a topic and send a message in it, or just send a message here in All: Telegram makes a topic for it. In the topic, pick the workspace, then a new session or an existing one. /sessions opens existing sessions in new topics.', 'Чтобы начать разговор, создай топик и напиши в него, или просто напиши здесь, в All: Telegram сам создаст для сообщения топик. В топике выбери workspace, затем новую или существующую сессию. /sessions открывает существующие сессии в новых топиках.')}\n`
               : `${tr('This topic has no session yet. Send a message to choose a workspace.', 'У этого топика ещё нет сессии. Напиши сообщение, чтобы выбрать workspace.')}\n`) +
           `\n<b>${tr('First run', 'Первый запуск')}:</b> @BotFather → Bot Settings → <b>Threaded mode</b> → ${tr('Enable', 'Включить')}.\n` +
-          `${tr('Commands', 'Команды')}: /sessions, /new, /workspace, /current, /menu, /rename, /topic, /fork, /last, /agents, /clear, /stop, /restart, /status, /id, /ping, /goal.`,
+          `${tr('Commands', 'Команды')}: /sessions, /new, /workspace, /current, /menu, /rename, /topic, /fork, /last, /agents, /clear, /stop, /restart, /status, /id, /ping, /goal${lumigramOf() === undefined ? '' : ', /pgp'}.`,
         signal,
         threadId,
       )
+      return
+    }
+    if (command === '/pgp') {
+      await pgpCommand(chat, threadId, (parts[1] ?? '').toLowerCase(), signal)
       return
     }
     if (command === '/id') {
@@ -6083,6 +6428,9 @@ export function apply(ctx, config) {
     if (text.length === 0 && attachments.length === 0 && (replyTo !== undefined || forwardedFrom !== undefined)) {
       text = '(no text)'
     }
+    // A message that arrived encrypted says so, and whether its signature is theirs.
+    const mark = lumigramMarks.get(message)
+    if (mark !== undefined) text = text.length > 0 ? `${mark}\n${text}` : mark
     // The line a later forward keeps next to its text when forwards are sent together.
     const forwardLine = forwardedFrom === undefined ? undefined : describeForward(message, { botId: me?.id, ownFile, formatDate: (seconds) => formatTelegramDate(seconds, timeZone) })
     // An edited message is the text as of its edit.

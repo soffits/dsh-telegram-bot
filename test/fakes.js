@@ -191,7 +191,7 @@ export function makeHost() {
   const ctx = {
     provide(name, value) { provided[name] = value },
     logger: { info(message) { logs.push(`I ${message}`) }, warn(message) { logs.push(`W ${message}`) } },
-    get: (name) => services[name],
+    get: (name) => services[name] ?? provided[name],
     on(name, fn) { hostEvents.on(name, fn); return () => hostEvents.off(name, fn) },
     effect(fn) { cleanups.push(fn()) },
   }

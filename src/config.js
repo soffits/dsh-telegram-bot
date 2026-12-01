@@ -96,17 +96,5 @@ export const Config = z.object({
   transcribeCommand: z.array(z.string()).default([]).volatile(),
   /** ffmpeg program used to decode recordings for the DSH service. */
   ffmpegPath: z.string().default('ffmpeg').volatile(),
-  /**
-   * Encrypted chats with Lumigram users: path of the `lumigram-pgp` program
-   * (built from lumigram-cli/). Empty turns the feature off.
-   */
-  lumigramProgram: z.string().default('').volatile(),
-  /**
-   * Path of the bot's armored OpenPGP secret key file. lumigram-pgp reads it
-   * itself; the key never passes through the plugin.
-   */
-  lumigramKeyFile: z.string().default('').volatile(),
-  /** Path of a file holding the key's passphrase; empty for a key without one. */
-  lumigramPassphraseFile: z.string().default('').volatile(),
 })
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.0
+
+- Extensions: another plugin can read each incoming message before the bot does, rewrite or refuse each Bot API call into a chat, keep a chat to finished messages without live drafts, and add slash commands, through `telegramTopics.extend()` (README, "Extensions"). The fake Host and Bot API the tests use are exported as `@soffits/dsh-telegram-bot/testing` for extensions' own tests.
+- Lumigram encrypted chats moved out into their own plugin, [dsh-lumigram-pgp](https://github.com/soffits/dsh-lumigram-pgp), built on these extensions: `lumigram-cli/`, `/pgp` and the `lumigramProgram`, `lumigramKeyFile` and `lumigramPassphraseFile` settings are gone from this one. Move those three settings to the new plugin's row; its README says how.
+
 ## 0.17.0
 
 - Encrypted private chats with Lumigram users: their key message is answered with the bot's, their encrypted texts and files are decrypted before they reach the session (marked, with whether the signature checked out), and everything the bot sends there leaves as Lumigram's OpenPGP messages and media, or not at all. `/pgp` shows the state, the safety code and marks a key verified. Built on Lumigram's own OpenPGP library through `lumigram-pgp` (`lumigram-cli/`); off until `lumigramProgram` and `lumigramKeyFile` are set.

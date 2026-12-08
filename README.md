@@ -37,13 +37,15 @@ BotFather: **Bot Settings → Threaded mode → Enable**. Leave **Disallow users
 - Automatic goal rounds of a goal started or driven from the topic (`/goal` and its panel) are shown in the topic like a Telegram turn, with thinking, tool calls and the final answer, also when **Show turns from other clients** is off. Their approvals and questions are answered in the topic.
 - While a turn runs in a topic's session (started from Telegram or shown from another client), that topic shows "typing…". Each topic shows its own; it stops when the turn ends, fails or is stopped.
 - Reasoning and tool calls are shown as temporary messages and removed after the answer. Each tool-call entry is capped at two lines.
-- Subagents show in the topic. When a turn the topic shows starts subagents, one quiet status card lists them, each with its description, model and running time, and is edited in place as they start and finish (✓ done, ✗ failed with the reason). Subagents started later, in the same turn or another, join the same card while it still has running ones, and subagents started by subagents are listed under their parent. While anything runs, the card stays the last message in the topic: when a message lands below it, the card is sent again without a notification and the old copy is deleted. Changes that land within about 1.5 seconds share one edit, and running times are refreshed at most once a minute, which keeps well inside Telegram's edit limits. Once all of them are done the card stays where it is, and the next subagent opens a new one. For example:
+- Subagents show in the topic. When a turn the topic shows starts subagents, one quiet status card lists them, one line per subagent however many times it runs: the name it was created with (its task label when it has no name), its state (⏳ running, ✓ done, ✗ failed with the reason) and the time of its current or last run. The model is named once in the header when they all share one, otherwise on each line. Subagents started later, in the same turn or another, join the same card while it still has running ones, and subagents started by subagents are listed under their parent. With more than six, the finished ones fold into one `✓ N done` line, running ones come before failed ones, at most six lines show and `+N more` says how many are left out; when everything is done and nothing failed the card is its header alone. While anything runs, the card stays the last message in the topic: when a message lands below it, the card is sent again without a notification and the old copy is deleted. Changes that land within about 1.5 seconds share one edit, and running times are refreshed at most once a minute, which keeps well inside Telegram's edit limits. Once all of them are done the card stays where it is, and the next subagent opens a new one. For example:
 
   ```
-  🤖 3 subagents · 1 running
-  ✓ Compare flight prices · claude-opus-5-5 · 2m 14s
-  ↳ ✓ Check baggage rules · claude-haiku-4-5 · 41s
-  ⏳ Find a hotel near the venue · deepseek-v4-flash · 3m
+  🤖 9 subagents · 3 running · claude-opus-5-5
+  ⏳ nx2a-mac · 14m
+  ⏳ burrow · 6m
+  ↳ ⏳ prices · 2m
+  ✗ check-stock · 20s · max tokens
+  ✓ 5 done
   ```
 - `/agents` lists the session's running and most recent subagents (up to eight, nested ones included), with their state, model, time, when they started and the beginning of their last report (the last message they sent their parent, or their final answer). It reads DSH's saved sessions, so it also covers subagents from before a restart; one cut off by a restart shows as interrupted.
 - Inline controls for model, reasoning effort, permission mode and context usage. The model picker offers every provider and model of the Web UI's model picker (provider first, then its models, with paging) and switches only that session: the default for new sessions stays as it is (the Web UI's picker would save the pick as the default). The panel always shows the model the session runs now; `/new` starts the next session on the model picked in the topic, or on the default when none was picked.

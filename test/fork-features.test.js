@@ -1457,7 +1457,7 @@ test('a voice message that cannot be transcribed still passes the file and says 
     run.telegram.push({ message_thread_id: 7001, is_topic_message: true, video_note: { file_id: 'round-1', duration: 4 } })
     await wait(400)
     const content = agent.received.at(-1).content
-    assert.ok(content.some((block) => block.type === 'text' && /video message .*not transcribed \(the DSH speech-to-text service is not enabled\); the file is attached/u.test(block.text)), JSON.stringify(content))
+    assert.ok(content.some((block) => block.type === 'text' && /video message .*not transcribed \(the speech-to-text service is not enabled\); the file is attached/u.test(block.text)), JSON.stringify(content))
     assert.ok(content.some((block) => block.type === 'file'))
   } finally {
     run.stop()
@@ -2076,13 +2076,15 @@ test('subagents of a Telegram topic show in one status card that stays at the bo
     const parent = run.host.live.get('session-1')
     parent.whenIdle = () => new Promise(() => {})
     const catalog = []
-    run.host.services.subagents = { listChildren: async (id) => (id === 'session-1' ? [...catalog] : []) }
+    const query = run.host.services.sessionQuery
+    let timings = {}
+    query.observeSession = async (id) => ({ projections: { values: { ...(id === 'session-1' ? { subagentCatalog: [...catalog] } : {}), ...(timings[id] === undefined ? {} : { subagentTiming: timings[id] }) } }, [Symbol.dispose]() {} })
     run.telegram.push({ message_thread_id: 7001, text: 'research this' })
     await wait(250)
     const child = run.host.makeAgent('child-a', '/tmp/default-workspace')
     child.session.header.parentSession = 'session-1'
     child.status = 'running'
-    catalog.push({ id: 'child-a', label: 'Research prices', createdAt: Date.now(), mode: 'one-shot' })
+    catalog.push({ id: 'child-a', name: 'prices', label: 'Research prices', createdAt: Date.now(), mode: 'continuable' })
     const before = run.telegram.calls.length
     child.emit('subagent/start', { runId: 'run-a', provider: 'spawn', id: 'child-a', local: true })
     await wait(1700)
@@ -2090,7 +2092,7 @@ test('subagents of a Telegram topic show in one status card that stays at the bo
     assert.equal(posted.length, 1, 'one status message')
     assert.equal(posted[0].body.message_thread_id, 7001)
     assert.equal(posted[0].body.disable_notification, true)
-    assert.equal(posted[0].body.text, '🤖 1 subagent · 1 running\n⏳ Research prices · claude-opus-5-5 · <1m')
+    assert.equal(posted[0].body.text, '🤖 1 subagent · 1 running · claude-opus-5-5\n⏳ prices · <1m')
     // A message lands in the topic below the card: the card is sent again
     // under it, silently, and the copy above is deleted.
     const moving = run.telegram.calls.length
@@ -2107,13 +2109,12 @@ test('subagents of a Telegram topic show in one status card that stays at the bo
     await wait(1700)
     const edited = run.telegram.calls.slice(before).filter((call) => call.method === 'editMessageText' && call.body.message_id === moved[0].result.message_id)
     assert.equal(edited.length, 1)
-    assert.match(edited[0].body.text, /^🤖 1 subagent · all done\n✓ Research prices · claude-opus-5-5 · \d+s$/u)
+    assert.match(edited[0].body.text, /^🤖 1 subagent · all done · claude-opus-5-5\n✓ prices · \d+s$/u)
     // The topic's turn ends; /agents reads the catalog and the child's log.
     parent.emit('session/event', { id: 'session-1' }, { type: 'turn/start', data: { turn: 2 } })
     parent.emit('session/event', { id: 'session-1' }, { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } })
     await wait(250)
-    const query = run.host.services.sessionQuery
-    query.observeSession = async () => ({ projections: { values: { subagentTiming: { settledMs: 75_000, lastTurnCompleted: true } } }, [Symbol.dispose]() {} })
+    timings = { 'child-a': { settledMs: 75_000, lastTurnCompleted: true } }
     query.readSurface = async (id) => ({ events: id !== 'child-a' ? [] : [
       { type: 'assistant/message', data: { message: { content: [{ type: 'tool-call', name: 'send_message', arguments: JSON.stringify({ agent_id: 'session-1', message: 'Found three stores with it.' }) }] } } },
     ] })
@@ -2121,7 +2122,38 @@ test('subagents of a Telegram topic show in one status card that stays at the bo
     run.telegram.push({ message_thread_id: 7001, text: '/agents' })
     await wait(300)
     const reply = texts(run.telegram.calls.slice(listed), 7001).find((text) => text.startsWith('🤖 Subagents'))
-    assert.equal(reply, '🤖 Subagents:\n\n✓ Research prices\n   done · claude-opus-5-5 · 1m 15s · just now\n   “Found three stores with it.”')
+    assert.equal(reply, '🤖 Subagents:\n\n✓ prices\n   done · claude-opus-5-5 · 1m 15s · just now\n   “Found three stores with it.”')
+  } finally {
+    run.stop()
+  }
+})
+
+test('the subagent card keeps one named line per child however many times it runs', async () => {
+  const run = await start()
+  try {
+    run.telegram.push({ message_thread_id: 1, text: 'hello' })
+    await wait(250)
+    const parent = run.host.live.get('session-1')
+    parent.whenIdle = () => new Promise(() => {})
+    const catalog = []
+    run.host.services.sessionQuery.observeSession = async (id) => ({ projections: { values: id === 'session-1' ? { subagentCatalog: [...catalog] } : {} }, [Symbol.dispose]() {} })
+    run.telegram.push({ message_thread_id: 7001, text: 'work on these' })
+    await wait(250)
+    const children = ['burrow', 'nx2a-mac', 'prices'].map((name, index) => {
+      const child = run.host.makeAgent(`child-${index}`, '/tmp/default-workspace')
+      child.session.header.parentSession = 'session-1'
+      child.status = 'running'
+      catalog.push({ id: `child-${index}`, name, label: `task ${index}`, createdAt: Date.now() + index, mode: 'continuable' })
+      return child
+    })
+    children.forEach((child, index) => child.emit('subagent/start', { runId: `first-${index}`, provider: 'spawn', id: child.id, local: true }))
+    await wait(300)
+    children[0].emit('subagent/end', { runId: 'first-0', provider: 'spawn', id: 'child-0', local: true, stopReason: 'completed' })
+    await wait(100)
+    children[0].emit('subagent/start', { runId: 'second-0', provider: 'spawn', id: 'child-0', local: true })
+    await wait(1700)
+    const card = run.telegram.calls.filter((call) => (call.method === 'sendMessage' || call.method === 'editMessageText') && String(call.body.text).startsWith('🤖')).at(-1)
+    assert.equal(card.body.text, '🤖 3 subagents · 3 running · claude-opus-5-5\n⏳ burrow · <1m\n⏳ nx2a-mac · <1m\n⏳ prices · <1m')
   } finally {
     run.stop()
   }

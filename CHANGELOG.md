@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.0
+
+- The subagent status card in a topic is one line per subagent instead of one per run, so it stays short however many times a subagent runs: a subagent that runs again updates its line. Each line shows the name the subagent was created with (instead of `subagent <id>`), its state, and the time of its current or last run; the model is named once in the header when they all share it. With more than six subagents the finished ones fold into one `✓ N done` line, at most six lines show and `+N more` says how many are left out. The card and `/agents` have Chinese texts. Names and `/agents` were empty before because DSH no longer has the lookup the SDK used; this release moves to `@soffits/dsh-plugin-sdk` 0.3.0, which reads the parent's catalog instead.
+
 ## 0.19.0
 
 - Chinese (`zh`) bot language: every message, button and the command menu has a Chinese text, the settings page has a Chinese dictionary, and `language` accepts `zh` next to `en` and `ru`. A string without a Chinese text falls back to English. Contributed by @guanguanzi.

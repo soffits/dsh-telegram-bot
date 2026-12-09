@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.2
+
+- The Context button on the control panel shows the model's real context window. It asked the host's `llm` service for the window through a method that service does not have, so the lookup always failed and every model showed 1M. Contributed by @leonoxo.
+
 ## 0.20.1
 
 - Settings → Telegram: the Discard, Restart and Save buttons stay on one line each in translated languages. With the Chinese labels they wrapped onto two or three lines when the panel was narrow; now the status message and the button group wrap onto separate rows instead, and the buttons keep their width. Contributed by @leonoxo.

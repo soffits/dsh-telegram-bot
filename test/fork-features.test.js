@@ -1911,6 +1911,7 @@ function panelOf(calls) {
     messageId: panel.messageId,
     model: panel.buttons.find((button) => button.callback_data === 'o:model').text,
     effort: panel.buttons.find((button) => button.callback_data === 'o:effort').text,
+    context: panel.buttons.find((button) => button.callback_data === 'o:context').text,
   }
 }
 
@@ -1932,6 +1933,7 @@ test('a fallback switch that was undone does not leak into the menu or into /new
     await wait(150)
     assert.equal(panelOf(run.telegram.calls).model, '🤖 Claude Opus 5.5', 'the menu shows the agent\'s own model')
     assert.equal(panelOf(run.telegram.calls).effort, '🧠 Effort: Medium')
+    assert.equal(panelOf(run.telegram.calls).context, '📚 Context: 262.1k', 'the panel reads the window from llm.resolveModelInfo')
 
     run.telegram.push({ message_thread_id: 7001, text: '/new' })
     await wait(200)

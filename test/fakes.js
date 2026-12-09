@@ -170,7 +170,7 @@ export function makeHost() {
     },
     llm: {
       listModels: async () => [],
-      resolveModel: async () => ({ context: { contextWindow: 1_000_000 } }),
+      resolveModelInfo: async () => ({ context: { contextWindow: 262_144 } }),
       /** The host's routing check, which every model switch runs first. */
       resolveCallConfig: async (selection) => {
         const offered = CATALOG_GROUPS.find((group) => group.id === selection.provider)?.models.some((model) => model.id === selection.model)

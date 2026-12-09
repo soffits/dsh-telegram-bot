@@ -52,7 +52,7 @@ function makeContext(agent) {
     },
     llm: {
       listModels: async () => [],
-      resolveModel: async () => ({ context: { contextWindow: 1_000_000 } }),
+      resolveModelInfo: async () => ({ context: { contextWindow: 1_000_000 } }),
     },
   }
   return {

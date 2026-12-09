@@ -68,7 +68,7 @@ function makeHost() {
       get: () => undefined,
       create: async () => ({ id: 'workspace-default', attachSession() {} }),
     },
-    llm: { listModels: async () => [], resolveModel: async () => ({ context: { contextWindow: 1_000_000 } }) },
+    llm: { listModels: async () => [], resolveModelInfo: async () => ({ context: { contextWindow: 1_000_000 } }) },
   }
   const ctx = {
     logger: { info(message) { logs.push(`I ${message}`) }, warn(message) { logs.push(`W ${message}`) } },

@@ -576,7 +576,7 @@ export function apply(ctx, config) {
     const current = await currentModel(chat)
     let windowSize
     try {
-      const info = current === undefined ? undefined : await ctx.get('llm')?.resolveModel(current.provider, current.model)
+      const info = current === undefined ? undefined : await ctx.get('llm')?.resolveModelInfo(current.provider, current.model)
       windowSize = info?.context?.contextWindow
     } catch {
       // Capacity is optional.

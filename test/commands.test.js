@@ -145,7 +145,7 @@ function makeContext(agent) {
     attachments,
     llm: {
       listModels: async () => [],
-      resolveModel: async () => ({ context: { contextWindow: 1_000_000 } }),
+      resolveModelInfo: async () => ({ context: { contextWindow: 1_000_000 } }),
       resolveCallConfig: async (selection) => {
         modelSelects.push(selection)
         return {}

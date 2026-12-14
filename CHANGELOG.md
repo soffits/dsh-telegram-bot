@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.0
+
+- Needs DeepSeek Harness 0.3. DSH 0.3 puts input a cut turn had already taken back into the inbox itself, so the bot no longer hands such messages over a second time, and the tool icon for the removed `working_directory` tool is gone. On DSH 0.2 stay on 0.20.3.
+
 ## 0.20.3
 
 - Runs on DeepSeek Harness 0.3 as well as 0.2: the supported range now ends below 0.4.0 instead of 0.3.0. Nothing else changed.

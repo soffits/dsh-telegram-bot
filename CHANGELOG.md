@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.3
+
+- Runs on DeepSeek Harness 0.3 as well as 0.2: the supported range now ends below 0.4.0 instead of 0.3.0. Nothing else changed.
+
 ## 0.20.2
 
 - The Context button on the control panel shows the model's real context window. It asked the host's `llm` service for the window through a method that service does not have, so the lookup always failed and every model showed 1M. Contributed by @leonoxo.

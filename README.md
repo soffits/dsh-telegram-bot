@@ -68,7 +68,7 @@ BotFather: **Bot Settings → Threaded mode → Enable**. Leave **Disallow users
 
 ## Requirements
 
-- DSH `0.2.1-rc.2` or newer, Node.js 22+.
+- DSH `0.2.1-rc.2` up to 0.3.x, Node.js 22+.
 - A Telegram bot token from [@BotFather](https://t.me/BotFather).
 - **Threaded mode** enabled in BotFather, **Topics** enabled in the bot chat, and **Disallow users to create new threads** left off.
 

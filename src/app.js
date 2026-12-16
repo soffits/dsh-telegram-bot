@@ -337,7 +337,7 @@ export function apply(ctx, config) {
     return typeof preset === 'string' && preset.trim().length > 0 ? preset.trim() : undefined
   }
 
-  /** The Web model picker's catalog, read through the session controller. */
+  /** The Web model picker's catalog, read through the model controller. */
   const modelCatalog = createModelCatalog(ctx)
 
   /**

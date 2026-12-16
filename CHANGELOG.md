@@ -3,6 +3,7 @@
 ## 0.21.0
 
 - Needs DeepSeek Harness 0.3. DSH 0.3 puts input a cut turn had already taken back into the inbox itself, so the bot no longer hands such messages over a second time, and the tool icon for the removed `working_directory` tool is gone. On DSH 0.2 stay on 0.20.3.
+- Needs `@soffits/dsh-plugin-sdk` 0.3.1: it reads the model list for `/model` from DSH 0.3's model controller. With 0.3.0 the list was empty on DSH 0.3.
 
 ## 0.20.3
 

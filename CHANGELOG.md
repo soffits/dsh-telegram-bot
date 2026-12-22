@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.23.0
+
+- A topic's session title now carries the conversation's name behind the topic: `Telegram-<person>-<topic>-<name>`. DSH's title provider names it once, at the first model request after a typed message (by default on the chat's own model); sessions that still show only `Telegram-<person>-<topic>` get their name at their next model request. Renaming a topic changes only the topic part. Without a title provider nothing changes.
+- Needs `@soffits/dsh-plugin-sdk` 0.4.0.
+
 ## 0.22.0
 
 - A chat can have its own default model: `chatDefaultModels` maps a chat id (a private chat's id is its user's id) to `provider`, `model` and an optional `reasoningEffort`. That chat's new sessions start on it, and a topic whose model was removed moves to it; a model picked in a topic still wins, and other chats follow DSH's default as before. A model that is not offered falls back to the DSH default with a warning in the log.

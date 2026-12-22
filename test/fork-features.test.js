@@ -7,7 +7,7 @@ import test from 'node:test'
 import { STATUS_DIR } from '../src/constants.js'
 import { enqueue, waitForResult } from '@soffits/dsh-plugin-sdk/channel'
 import { OUTBOX_DIR } from '../src/constants.js'
-import { isAutoCommandTopic, isPlaceholderTitle, isTopicGone, plannedTitle, resolveSendTarget, sessionTitleOf, titleTask, topicNameOf } from '../src/topics.js'
+import { isAutoCommandTopic, isTopicGone, resolveSendTarget, titlePlaces, topicNameOf } from '../src/topics.js'
 import { CATALOG_GROUPS, GEMINI, OPUS, start, wait } from './fakes.js'
 import { Config } from '../src/config.js'
 
@@ -1251,11 +1251,12 @@ test('without a title provider a topic session keeps its topic name, and no titl
     await wait(50)
     assert.deepEqual(titles.refreshed, [], 'no refresh: it would write the first-prompt fallback over the topic name')
     assert.equal(agent.session.title, `Telegram-Annie-${first}`)
-    // Where DSH does fall back to the first prompt, it gets the person's words.
+    // Where DSH does fall back to the first prompt, it gets the person's words; the topic name stays.
     await titles.refresh(agent.session)
     await wait(50)
-    assert.equal(agent.session.titleSource.kind, 'fallback')
-    assert.equal(agent.session.title, 'Telegram-Annie-fix the empty sessions')
+    const fallback = agent.session.events.find((event) => event.type === 'session/title' && event.data.source.kind === 'fallback')
+    assert.equal(fallback.data.title, 'fix the empty sessions')
+    assert.equal(agent.session.title, `Telegram-Annie-${first}`)
   } finally {
     run.stop()
   }
@@ -1279,7 +1280,7 @@ test('a reply or forward as the first message titles the session from the words 
     // DSH records the step's messages; its fallback title reads the first human one.
     agent.session.append('user/message', agent.received.at(-1))
     await titles.refresh(agent.session)
-    assert.equal(agent.session.title, 'Telegram-Annie-can you check this')
+    assert.equal(agent.session.events.find((event) => event.type === 'session/title' && event.data.source.kind === 'fallback').data.title, 'can you check this')
     run.telegram.push({ message_thread_id: 7001, text: 'Release notes are out', forward_origin: { type: 'user', sender_user: { id: 77, first_name: 'Sam' }, date: 1 } })
     await wait(1800)
     assert.equal(promptText(agent.received.at(-1)), 'Release notes are out', "a forward's text is its content; where it came from is in the envelope")
@@ -1289,13 +1290,13 @@ test('a reply or forward as the first message titles the session from the words 
   }
 })
 
-test('a topic session is titled "Telegram-<person>-<DSH title>"; a topic rename changes only the placeholder', async () => {
+test('a topic session is titled "Telegram-<person>-<topic>-<name>"; a topic rename changes only the topic part', async () => {
   const run = await start()
   try {
     const agent = await openSessionTopic(run)
     const state = await run.readState()
     const first = state.topicNames['100:7001']
-    assert.equal(agent.session.title, `Telegram-Annie-${first}`, 'the topic name stands in before any conversation title')
+    assert.equal(agent.session.title, `Telegram-Annie-${first}`, 'the topic name is there before any conversation name')
     assert.equal(state.chatNames['100'], 'Annie', 'the chat name Telegram gives is remembered')
     const titles = run.host.ctx.get('sessionTitle')
     // DSH's first step puts the system prompt at surface node 0.
@@ -1311,19 +1312,25 @@ test('a topic session is titled "Telegram-<person>-<DSH title>"; a topic rename 
     agent.session.append('request/header', { header: {} })
     await wait(50)
     assert.deepEqual(titles.refreshed, [agent.id])
-    assert.equal(agent.session.title, 'Telegram-Annie-Generated task')
-    assert.equal(agent.session.titleSource.kind, 'provider', 'the prefixed title keeps the provider source, so automatic titling continues')
+    assert.equal(agent.session.title, `Telegram-Annie-${first}-Generated task`)
+    assert.equal(agent.session.titleSource.kind, 'provider')
 
-    // Later generated titles get the prefix too, once.
+    // A later model request does not ask again.
+    agent.session.append('request/header', { header: {} })
+    await wait(50)
+    assert.deepEqual(titles.refreshed, [agent.id])
+
+    // A title DSH generates anew goes behind the topic too, once.
+    agent.session.append('session/title-llm-request', {})
     agent.session.append('session/title', { title: 'Better task', messageSeqs: [1], source: { kind: 'provider', provider: 'fake' } })
     await wait(50)
-    assert.equal(agent.session.title, 'Telegram-Annie-Better task')
-    assert.equal(agent.session.events.filter((event) => event.type === 'session/title' && event.data.title === 'Telegram-Annie-Better task').length, 1)
+    assert.equal(agent.session.title, `Telegram-Annie-${first}-Better task`)
+    assert.equal(agent.session.events.filter((event) => event.type === 'session/title' && event.data.title === `Telegram-Annie-${first}-Better task`).length, 1)
 
-    // A topic rename leaves a conversation title alone and leaves a searchable note.
+    // A topic rename changes only the topic part and leaves a searchable note.
     run.telegram.push({ message_thread_id: 7001, forum_topic_edited: { name: 'Ops' } })
     await wait(150)
-    assert.equal(agent.session.title, 'Telegram-Annie-Better task')
+    assert.equal(agent.session.title, 'Telegram-Annie-Ops-Better task')
     const notes = agent.session.events.filter((event) => event.type === 'user/message' && event.data.source.kind === 'telegram-topic')
     assert.equal(notes.length, 1)
     assert.equal(notes[0].data.content[0].text, `Telegram topic renamed: "${first}" -> "Ops" (thread 7001)`)
@@ -1465,45 +1472,18 @@ test('a voice message that cannot be transcribed still passes the file and says 
   }
 })
 
-test('title helpers build and read "Telegram-<person>-<task>"', () => {
-  assert.equal(sessionTitleOf('Ana', 'Chat-1'), 'Telegram-Ana-Chat-1')
-  assert.equal(sessionTitleOf('Ana', '修 Telegram 空会话'), 'Telegram-Ana-修 Telegram 空会话')
-  assert.equal(sessionTitleOf('Ana', ''), 'Telegram-Ana')
-
-  assert.equal(titleTask('Telegram-Ana-Fix it', ['Chat-1'], ['Ana']), 'Fix it')
-  assert.equal(titleTask('Telegram-Ana-Fix-it-now', [], ['Ana']), 'Fix-it-now', 'dashes in the task stay')
-  assert.equal(titleTask('Telegram-Ann-Marie-Fix', [], ['Ann', 'Ann-Marie']), 'Fix', 'the longest label wins')
-  assert.equal(titleTask('Telegram-Old-Fix', [], ['New', 'Old']), 'Fix', 'an earlier label is stripped')
-  assert.equal(titleTask('Fix it', ['Chat-1'], ['Ana']), 'Fix it')
-  assert.equal(titleTask('Telegram-Ana', [], ['Ana']), '')
-
-  // Placeholders: current form, bare topic name.
-  assert.equal(isPlaceholderTitle('Telegram-Ana-Chat-1', ['Chat-1'], ['Ana']), true)
-  assert.equal(isPlaceholderTitle('Telegram-Ana-topic 7', ['Chat-1', 'topic 7'], ['Ana']), true)
-  assert.equal(isPlaceholderTitle('Telegram-Ana-Other', ['Chat-1'], ['Ana']), false)
-  assert.equal(isPlaceholderTitle('topic 7', ['Chat', 'topic 7']), true)
-  assert.equal(isPlaceholderTitle('My title', ['Chat']), false)
-})
-
-test('plannedTitle moves placeholders and generated titles to the current form and leaves typed titles alone', () => {
-  const context = { person: 'Ana', names: ['Chat-1', 'topic 7'], people: [] }
-  const user = (title) => ({ title, source: { kind: 'user' } })
-  const provider = (title) => ({ title, source: { kind: 'provider', provider: 'fake' } })
-  assert.deepEqual(plannedTitle(undefined, context), { kind: 'rename', title: 'Telegram-Ana-Chat-1' })
-  assert.deepEqual(plannedTitle(user('Chat-1'), context), { kind: 'rename', title: 'Telegram-Ana-Chat-1' })
-  assert.deepEqual(plannedTitle(user('Telegram-Ana-topic 7'), context), { kind: 'rename', title: 'Telegram-Ana-Chat-1' })
-  assert.deepEqual(plannedTitle(user('Telegram-Annie-Chat-1'), { ...context, people: ['Annie'] }), { kind: 'rename', title: 'Telegram-Ana-Chat-1' }, 'a placeholder with an earlier label')
-  assert.deepEqual(plannedTitle(user('Telegram-Ana-Chat-1'), context), { kind: 'none' })
-  assert.deepEqual(plannedTitle(user('My own title'), context), { kind: 'none' })
-  assert.deepEqual(plannedTitle(provider('Fix it'), context), { kind: 'append', title: 'Telegram-Ana-Fix it' })
-  assert.deepEqual(plannedTitle(provider('Telegram-Ana-Fix it'), context), { kind: 'none' })
-  assert.deepEqual(plannedTitle(provider('Telegram-Annie-Fix it'), { ...context, people: ['Annie'] }), { kind: 'append', title: 'Telegram-Ana-Fix it' })
-  assert.deepEqual(plannedTitle({ title: 'Fix it', source: { kind: 'fallback' } }, context), { kind: 'append', title: 'Telegram-Ana-Fix it' })
-
-  // A chat without topics has no placeholder: DSH titles it and the bot only adds the prefix.
-  const plain = { person: 'Mara', names: [], people: [] }
-  assert.deepEqual(plannedTitle(undefined, plain), { kind: 'none' })
-  assert.deepEqual(plannedTitle(provider('Plan a trip'), plain), { kind: 'append', title: 'Telegram-Mara-Plan a trip' })
+test('a session title says where it is from: "Telegram-<person>-<topic>", or the person alone', () => {
+  assert.deepEqual(titlePlaces('Ana', ['Chat-1', 'topic 7']), {
+    base: 'Telegram-Ana-Chat-1',
+    own: ['Telegram-Ana-topic 7', 'Chat-1', 'topic 7'],
+    pin: true,
+  })
+  assert.deepEqual(titlePlaces('Ana', ['修 Telegram-会话'], ['Annie']), {
+    base: 'Telegram-Ana-修 Telegram-会话',
+    own: ['Telegram-Annie-修 Telegram-会话', '修 Telegram-会话'],
+    pin: true,
+  })
+  assert.deepEqual(titlePlaces('Mara', [], ['Mara', 'Old']), { base: 'Telegram-Mara', own: ['Telegram-Old'], pin: false })
 })
 
 /** Uploads into one topic, as `[method, filename]`. */

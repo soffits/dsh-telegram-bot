@@ -69,6 +69,7 @@ export function makeHost() {
         return event
       },
       snapshotEvents() { return [...this.events] },
+      requestHeader() { return this.events.findLast((event) => event.type === 'request/header')?.data.header },
     }
     const persisted = titleSnapshots.get(id)
     if (persisted !== undefined) Object.assign(session, { title: persisted.title, titleSource: persisted.source, titleSeqs: [] })

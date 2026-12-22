@@ -47,6 +47,7 @@ import {
   recordMessage,
   resolveAgent,
   runProgram,
+  requestChatName,
   sameSelection,
   selectSessionModel,
   senderSession,
@@ -55,6 +56,7 @@ import {
   storedTitle,
   subagentLabel,
   subagentsText,
+  syncChatTitle,
   transcribe,
   transcriptNote,
   turnAnswer,
@@ -85,7 +87,7 @@ import { clientTimeZone, formatTelegramDate, resolveTimeZone } from './clock.js'
 import { loadState, STATE_PATH } from './state.js'
 import { createUpdateAdmission } from './update-ledger.js'
 import { publishStatus } from './status.js'
-import { deliveredToTopic, isAutoCommandTopic, isPlaceholderTitle, isTopicGone, plannedTitle, resolveSendTarget, sessionTitleOf, topicNameOf, topicTargetFor, uploadMethod } from './topics.js'
+import { deliveredToTopic, isAutoCommandTopic, isTopicGone, resolveSendTarget, titlePlaces, topicNameOf, topicTargetFor, uploadMethod } from './topics.js'
 import { spokenMediaOf } from './voice.js'
 import { createStickerLibrary, describeSticker, STICKER_PREVIEW_DIR } from './stickers.js'
 import { composePrompt, describeForward, DOWNLOAD_LIMIT_BYTES, downloadableFile, isForwarded, messageBody, repliedMessage, replyReference } from './message-context.js'
@@ -2085,20 +2087,7 @@ export function apply(ctx, config) {
    */
   async function claimForTopic(agent, chat) {
     const session = agent?.session
-    if (session !== undefined && typeof chat.threadId === 'number') {
-      const service = ctx.get('sessionTitle')
-      let current
-      try {
-        current = service?.get(session)
-      } catch {
-        current = undefined
-      }
-      if (service !== undefined && current === undefined) {
-        const person = personOf(chat.chatId)
-        setSessionTitle(session, sessionTitleOf(person, topicNameFor(chat.chatId, chat.threadId)))
-        rememberTitlePerson(session.id, person)
-      }
-    }
+    if (session !== undefined && typeof chat.threadId === 'number') syncTopicTitle(session, chat.chatId, chat.threadId)
     const claimed = await claimSession(agent, { text: `[This session belongs to the Telegram topic ${chat.threadId}]`, rpcPrefix: 'telegram-claim' })
     if (!claimed) warn(`session ${session?.id ?? agent?.id} cannot run an empty turn; DSH may treat it as blank`)
   }
@@ -3816,29 +3805,23 @@ export function apply(ctx, config) {
 
   /**
    * What a bound session's title may carry: the current person label and
-   * placeholder names, plus earlier ones it may still show.
+   * topic names, plus earlier ones it may still show.
    * @param sessionId - DSH session id.
    * @param chatId - chat holding the session.
    * @param threadId - topic thread, undefined for a chat without topics.
    * @param previousNames - earlier topic names.
-   * @returns `{ person, names, people }` for `plannedTitle`.
+   * @returns `{ base, own, pin }` (see `titlePlaces`).
    */
   function titleContext(sessionId, chatId, threadId, previousNames = []) {
-    const person = personOf(chatId)
     const names = typeof threadId === 'number' ? [topicNameFor(chatId, threadId), ...previousNames, `topic ${threadId}`] : []
     const earlier = state.sessions[sessionId]?.titlePerson
-    return { person, names, people: typeof earlier === 'string' && earlier !== person ? [earlier] : [] }
+    return titlePlaces(personOf(chatId), names, typeof earlier === 'string' ? [earlier] : [])
   }
 
   /**
-   * Bring a bound session's title to "Telegram-<person>-<conversation title>"
-   * (see `plannedTitle`). DSH writes the conversation part (its title
-   * provider; without one, the first-prompt fallback in a chat without
-   * topics); before it exists a topic
-   * session's title is "Telegram-<person>-<topic name>", set as a user title
-   * so DSH's fallback does not replace it, and the bot asks DSH for the real
-   * title at the first model request (see `startTopicTitle`). A title someone
-   * typed is left alone.
+   * Bring a bound session's title to "Telegram-<person>-<topic name>" with the
+   * conversation's name behind it once DSH has one (see `syncChatTitle`). A
+   * title someone typed is left alone, and the topic is never renamed.
    * @param session - live session.
    * @param chatId - chat holding the session.
    * @param threadId - topic thread, undefined for a chat without topics.
@@ -3847,30 +3830,13 @@ export function apply(ctx, config) {
   function syncTopicTitle(session, chatId, threadId, previousNames = []) {
     const service = ctx.get('sessionTitle')
     if (service === undefined) return
-    let current
     try {
-      current = service.get(session)
+      syncChatTitle({ service, session, ...titleContext(session.id, chatId, threadId, previousNames) })
     } catch (error) {
-      warn(`session title not read for ${session?.id}: ${messageOf(error)}`)
+      warn(`session title not set for ${session?.id}: ${messageOf(error)}`)
       return
     }
-    const context = titleContext(session.id, chatId, threadId, previousNames)
-    const plan = plannedTitle(current, context)
-    if (plan.kind === 'rename') {
-      setSessionTitle(session, plan.title)
-    } else if (plan.kind === 'append') {
-      try {
-        session.append('session/title', {
-          title: plan.title,
-          messageSeqs: Array.isArray(current.messageSeqs) ? [...current.messageSeqs] : [],
-          source: current.source,
-        })
-      } catch (error) {
-        warn(`session title not set for ${session?.id}: ${messageOf(error)}`)
-        return
-      }
-    }
-    rememberTitlePerson(session.id, context.person)
+    rememberTitlePerson(session.id, personOf(chatId))
   }
 
   /**
@@ -3886,63 +3852,19 @@ export function apply(ctx, config) {
     void persistState()
   }
 
-  /** Sessions whose first conversation title is being generated. */
-  const titleRequests = new Set()
-
   /**
-   * Ask DSH for a topic session's conversation title once the session has a
-   * message and a model route, while its title is still the bot placeholder.
-   * The placeholder is a user title, which stops DSH's automatic titling, so
-   * the bot starts it with `sessionTitle.refresh`. Without a registered
-   * provider it keeps the placeholder: refresh would then write DSH's
-   * first-prompt fallback over it, and the topic name says more than the
-   * first words of a prompt. It waits for a `request/header` event because
-   * model providers take their route from the logged header.
+   * Ask DSH once for a topic session's conversation name. The bot's title is a
+   * user title, which stops DSH's automatic titling, so the bot asks itself
+   * (see `requestChatName`), after a `request/header` event because model
+   * providers take their route from the logged header. A chat without topics
+   * has no title of its own, so DSH titles it.
    * @param session - live session that logged a request header.
    */
   function startTopicTitle(session) {
     const topic = topicOfSession(session?.id)
     const service = ctx.get('sessionTitle')
-    // Without a topic there is no placeholder, so DSH's own titling runs.
-    if (typeof topic?.threadId !== 'number' || typeof service?.refresh !== 'function' || titleRequests.has(session.id)) return
-    if (!hasTitleProvider(service)) return
-    const current = service.get(session)
-    const { person, names, people } = titleContext(session.id, topic.chatId, topic.threadId)
-    if (current !== undefined && (current.source?.kind !== 'user' || !isPlaceholderTitle(current.title, names, [person, ...people]))) return
-    const events = typeof session.snapshotEvents === 'function' ? session.snapshotEvents() : []
-    const hasPrompt = events.some((event) => event?.type === 'user/message'
-      && event.data?.source?.kind === 'user'
-      && (event.data.content ?? []).some((block) => block?.type === 'text' && block.text.trim().length > 0))
-    if (!hasPrompt) return
-    titleRequests.add(session.id)
-    Promise.resolve()
-      .then(() => service.refresh(session))
-      .catch((error) => warn(`session title not generated for ${session.id}: ${messageOf(error)}`))
-      .finally(() => titleRequests.delete(session.id))
-  }
-
-  /**
-   * Whether DSH has a title provider registered. The title service keeps its
-   * registration in a field with no public accessor.
-   * @param service - DSH `sessionTitle` service.
-   * @returns true when a provider would write the title.
-   */
-  function hasTitleProvider(service) {
-    const registration = service?.registration
-    return registration !== undefined && registration !== null && registration.closing !== true
-  }
-
-  /**
-   * Set a live session's DSH title. Telegram topics are never renamed here.
-   * @param session - live session.
-   * @param title - new title.
-   */
-  function setSessionTitle(session, title) {
-    try {
-      ctx.get('sessionTitle')?.rename(session, title)
-    } catch (error) {
-      warn(`session title not set for ${session?.id}: ${messageOf(error)}`)
-    }
+    if (typeof topic?.threadId !== 'number' || service === undefined) return
+    requestChatName({ service, session, ...titleContext(session.id, topic.chatId, topic.threadId), warn })
   }
 
   /**
@@ -7076,10 +6998,10 @@ export function apply(ctx, config) {
     } catch (error) {
       reportError('mirror-event', error)
     }
-    // Topic session titles: prefix every title DSH generates with the topic
-    // name, and start the first one. Both run after the current event, so the
-    // title service has folded it and no event is appended inside another's
-    // delivery.
+    // Topic session titles: put the topic's title in front of what DSH
+    // generates, and ask for the first name. Both run after the current event,
+    // so the title service has folded it and no event is appended inside
+    // another's delivery.
     if (event?.type === 'session/title' && event.data?.source?.kind !== 'user') {
       const topic = topicOfSession(session?.id)
       if (topic !== undefined) {

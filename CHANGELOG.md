@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.0
+
+- Extensions can have buttons: `pressed(press, context)` gets the presses on inline buttons an extension sent with `callback_data` `ext:<name>:<data>`, and `context.answer(text, extra)` sends Markdown the way answers go, with buttons under it when wanted. Nothing changes for chats without such an extension.
+
 ## 0.23.0
 
 - A topic's session title now carries the conversation's name behind the topic: `Telegram-<person>-<topic>-<name>`. DSH's title provider names it once, at the first model request after a typed message (by default on the chat's own model); sessions that still show only `Telegram-<person>-<topic>` get their name at their next model request. Renaming a topic changes only the topic part. Without a title provider nothing changes.

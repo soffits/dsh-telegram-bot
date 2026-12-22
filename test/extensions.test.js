@@ -109,3 +109,51 @@ test('an extension reads messages first, rewrites what goes out and keeps drafts
     run.stop()
   }
 })
+
+test('an extension gets the presses on its own buttons and answers in Markdown', async () => {
+  const run = await start()
+  const presses = []
+  try {
+    const remove = run.host.provided.telegramTopics.extend({
+      name: 'ask',
+      inbound: async (message, context) => {
+        const ids = await context.answer(`${'word '.repeat(1000)}\n\n**done**`, { reply_markup: { inline_keyboard: [[{ text: 'Yes', callback_data: 'ext:ask:7:yes' }]] } })
+        presses.push(ids)
+        return null
+      },
+      pressed: async ({ data, query }, context) => {
+        if (data === 'late') throw new Error('too late')
+        presses.push({ data, by: query.from.id, chatId: context.chatId, threadId: context.threadId })
+        return 'noted'
+      },
+    })
+    run.telegram.push({ message_thread_id: 7001, text: 'hi' })
+    await wait(600)
+    const sent = run.telegram.calls.filter((call) => call.method === 'sendMessage' && call.body.message_thread_id === 7001)
+    assert.ok(sent.length > 1, 'a long answer is split')
+    assert.equal(presses[0].length, sent.length)
+    assert.equal(sent[0].body.reply_markup, undefined)
+    assert.equal(sent.at(-1).body.reply_markup.inline_keyboard[0][0].callback_data, 'ext:ask:7:yes')
+    assert.equal(sent.at(-1).body.text.trim().slice(-6), '*done*')
+
+    const answer = () => run.telegram.calls.filter((call) => call.method === 'answerCallbackQuery').at(-1).body
+    run.telegram.pushCallback(7001, 'ext:ask:7:yes', presses[0].at(-1))
+    await wait(300)
+    assert.deepEqual(presses[1], { data: '7:yes', by: 42, chatId: 100, threadId: 7001 })
+    assert.equal(answer().text, 'noted')
+    run.telegram.pushCallback(7001, 'ext:ask:late', presses[0].at(-1))
+    await wait(300)
+    assert.deepEqual([answer().text, answer().show_alert], ['too late', true])
+    run.telegram.pushCallback(7001, 'ext:ask:7:yes', presses[0].at(-1), { id: 99 })
+    await wait(300)
+    assert.equal(answer().text, 'Access denied')
+    remove()
+    run.telegram.pushCallback(7001, 'ext:ask:7:yes', presses[0].at(-1))
+    await wait(300)
+    assert.match(answer().text, /no longer known/u)
+    assert.equal(presses.length, 2)
+    assert.equal(run.host.created.length, 0)
+  } finally {
+    run.stop()
+  }
+})

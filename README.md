@@ -238,7 +238,7 @@ Text is Markdown, converted for Telegram like assistant answers. JPEG, PNG and W
 
 ## Extensions
 
-Another Host plugin can change what passes between Telegram and the sessions: read each incoming message first, rewrite or refuse each Bot API call into a chat, keep live drafts out of a chat, and add slash commands. It adds itself with `extend`, inside an effect so it goes away with that plugin:
+Another Host plugin can change what passes between Telegram and the sessions: read each incoming message first, rewrite or refuse each Bot API call into a chat, keep live drafts out of a chat, take the presses on its own buttons, and add slash commands. It adds itself with `extend`, inside an effect so it goes away with that plugin:
 
 ```js
 export const inject = ['telegramTopics']
@@ -249,6 +249,7 @@ export function apply(ctx) {
     async inbound(message, context) { /* … */ },
     async outbound(request, context) { /* … */ },
     liveDrafts(chatId) { return true },
+    async pressed(press, context) { /* … */ },
     commands: [{ command: 'example', description: { en: 'An example', ru: 'Пример' }, run: async (args, context) => {} }],
   }))
 }
@@ -259,9 +260,10 @@ Every member but `name` is optional. Extensions run in the order they were added
 - `inbound(message, context)` gets every message from an allowed user and chat before the bot does anything with it, the Bot API message as it came (`context.type` is the update kind, `message` or `edited_message`). It returns `undefined` to leave the message as it is, `null` when it has dealt with the message itself (nothing more happens with it), or `{ message, marker, files }`: the message the bot should handle instead, a line put in front of its text in the prompt (how it arrived, say), and `{ [fileId]: Buffer }` for file ids the extension made up, which the bot then downloads from there (kept 15 minutes). An inbound extension that throws drops the message; the error is logged.
 - `outbound(request, context)` gets every Bot API call that names a chat, as `{ method, payload }`, or for a file upload `{ method, payload, file }` with the form fields in `payload` and `file` as `{ field, name, data, contentType }`. It returns `undefined` to send it as it is, or another request of the same shape, which is sent as it is, past the other extensions. Throwing refuses it: nothing is sent, and the caller sees the error, so a refused message never goes out in another form.
 - `liveDrafts(chatId)` returning `false` keeps a chat to finished messages: no growing draft of the answer, no "Generating" or "Thinking" placeholders, no tool or subagent cards, just "typing…" and the answer, sent whole as one message instead of being split at Telegram's length limit (the outbound extension decides how a long one goes out). One that throws counts as `false`.
+- `pressed(press, context)` gets the presses on inline buttons the extension sent with `callback_data` of the form `ext:<name>:<data>` (Telegram allows 64 bytes in all), from allowed users only. `press` is `{ data, query }`: what follows the name, and the Bot API callback query. A returned string is shown to the person as a short notice; throwing shows the error as an alert. Answer quickly: Telegram shows the button as busy until then.
 - `commands` adds slash commands to the menu and the `/help` line; `run(args, context)` gets the words after the command and the context with `chat` and `message`. Names the bot uses itself are refused.
 
-`context` carries `chatId`, `threadId`, `botId`, `language` (`en` or `ru`), `signal`, `person` (the name session titles use), `target` (the topic fields for a request into this topic) and four functions: `send(request)` sends a request as it is, past the outbound extensions; `reply(text)` sends plain text into the topic the usual way, outbound extensions included; `note(text, summary)` records a note in the topic's session; `download(fileId)` returns a file's bytes.
+`context` carries `chatId`, `threadId`, `botId`, `language` (`en` or `ru`), `signal`, `person` (the name session titles use), `target` (the topic fields for a request into this topic) and five functions: `send(request)` sends a request as it is, past the outbound extensions; `reply(text)` sends plain text into the topic the usual way, outbound extensions included; `answer(text, extra)` sends Markdown the way answers go, split into as many messages as it needs, with `extra` (a `reply_markup`, say) on the last one, and returns the message ids; `note(text, summary)` records a note in the topic's session; `download(fileId)` returns a file's bytes.
 
 To test an extension against the real bridge, `@soffits/dsh-telegram-bot/testing` exports `start(config)`, which runs the plugin against a fake Host and a fake Bot API (`run.host.provided.telegramTopics`, `run.telegram.push(message)`, `run.telegram.calls`). It points `DSH_HOME` at a temporary directory, so import it first.
 

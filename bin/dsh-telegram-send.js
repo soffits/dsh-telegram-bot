@@ -163,7 +163,7 @@ if (values['no-wait']) {
 const seconds = Number(values.timeout ?? 30)
 const result = await waitForResult(id, (Number.isFinite(seconds) && seconds > 0 ? seconds : 30) * 1000, OUTBOX_DIR)
 if (result === undefined) {
-  process.stderr.write(`Still queued as ${id}: the Telegram bot did not pick it up in time. It is sent once the bot runs.\n`)
+  process.stderr.write(`Still queued as ${id}: not sent yet (the bot is not running, or Telegram is holding the chat back). It is sent once it can.\n`)
   process.exit(3)
 }
 if (!result.ok) {

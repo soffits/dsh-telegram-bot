@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.2
+
+- Much less traffic to Telegram, after a chat was held by flood control for over an hour: each chat gets about one call a second after a short burst, live edits come every 1–1.5 s and don't queue up, and "typing…" is skipped when the chat is busy.
+- A message from `dsh-telegram-send` (jobs, notifications) that hits a long flood control now stays queued and goes out when it ends, instead of failing. Needs `@soffits/dsh-plugin-sdk` 0.4.1.
+- A refusal by flood control is logged with what had been called in that chat in the last ten minutes.
+
 ## 0.24.1
 
 - A large file no longer holds up its topic: presented files and the images of a final answer upload on their own queue, so the answer and the next queued prompt go out while an upload is still running. A file can now arrive after text that was sent later. Contributed by @huanyun945.

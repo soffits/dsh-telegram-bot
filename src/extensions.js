@@ -1,11 +1,14 @@
 /**
  * Extensions other plugins add to the bridge with `telegramTopics.extend()`.
  * An extension may see every incoming message first, rewrite or refuse every
- * Bot API call that goes into a chat, keep live drafts out of a chat, and add
- * slash commands. The bridge calls them in the order they were added.
+ * Bot API call that goes into a chat, keep live drafts out of a chat, take the
+ * presses on its own buttons, and add slash commands. The bridge calls them in the order they were added.
  */
 
 const COMMAND_NAME = /^[a-z0-9_]{1,32}$/u
+
+/** Prefix of `callback_data` on buttons that belong to an extension: `ext:<name>:<data>`. */
+export const EXTENSION_PREFIX = 'ext'
 
 /**
  * @param options - `builtIn`: the bridge's own command names, which an
@@ -19,7 +22,7 @@ export function createExtensions({ builtIn = [], onChange = () => {}, onError = 
   function check(extension) {
     if (extension === null || typeof extension !== 'object') throw new TypeError('an extension is an object')
     if (typeof extension.name !== 'string' || extension.name.length === 0) throw new TypeError('an extension needs a name')
-    for (const key of ['inbound', 'outbound', 'liveDrafts']) {
+    for (const key of ['inbound', 'outbound', 'liveDrafts', 'pressed']) {
       if (extension[key] !== undefined && typeof extension[key] !== 'function') throw new TypeError(`${extension.name}: ${key} must be a function`)
     }
     const taken = new Set([...reserved, ...added.flatMap((other) => (other.commands ?? []).map((entry) => entry.command))])
@@ -106,6 +109,19 @@ export function createExtensions({ builtIn = [], onChange = () => {}, onError = 
           return false
         }
       })
+    },
+
+    /**
+     * A press on a button an extension sent (`ext:<name>:<data>`).
+     * @param ref - callback data after the `ext:` prefix.
+     * @returns `{ known, text }`: whether an extension of that name takes
+     *   presses, and the text it wants shown to the person.
+     */
+    async pressed(ref, query, context) {
+      const extension = added.find((entry) => entry.pressed !== undefined && ref.startsWith(`${entry.name}:`))
+      if (extension === undefined) return { known: false }
+      const text = await extension.pressed({ data: ref.slice(extension.name.length + 1), query }, context)
+      return { known: true, text: typeof text === 'string' && text.length > 0 ? text : undefined }
     },
 
     /** Every extension command: `{ command, description, run }`. */

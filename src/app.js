@@ -92,7 +92,7 @@ import { spokenMediaOf } from './voice.js'
 import { createStickerLibrary, describeSticker, STICKER_PREVIEW_DIR } from './stickers.js'
 import { composePrompt, describeForward, DOWNLOAD_LIMIT_BYTES, downloadableFile, isForwarded, messageBody, repliedMessage, replyReference } from './message-context.js'
 import { createSentLog } from './sent-log.js'
-import { createExtensions, describeCommand } from './extensions.js'
+import { createExtensions, describeCommand, EXTENSION_PREFIX } from './extensions.js'
 import { ACTION_PREFIX, actionKeyboard, checkActions, createActionStore, outcomeKeyboard, parseActionData, pressEvent } from './actions.js'
 import { catalogKey, modelByKey, pageOf, providerByKey } from './models.js'
 import {
@@ -3703,6 +3703,20 @@ export function apply(ctx, config) {
       send: (request) => sendRequest(request, signal),
       /** Send a text into this topic the usual way, outbound extensions included. */
       reply: (text) => sendPlain(chatId, text, signal, threadId),
+      /**
+       * Send Markdown into this topic the way answers go, in as many messages
+       * as it needs; `extra` (buttons, say) goes on the last one.
+       * @returns the ids of the messages sent.
+       */
+      answer: async (text, extra = {}) => {
+        const ids = []
+        const chunks = splitAnswerText(text.trim())
+        for (const [index, chunk] of chunks.entries()) {
+          const result = await sendAnswer(chatId, chunk, signal, threadId, index === chunks.length - 1 ? { extra } : {})
+          if (result?.message_id !== undefined) ids.push(result.message_id)
+        }
+        return ids
+      },
       /** Record a note in the topic's session; false when it has none. */
       note: (text, summary) => noteInTopic(chatId, threadId, text, summary),
       /** The bytes of a Telegram file id. */
@@ -4831,6 +4845,18 @@ export function apply(ctx, config) {
     const ref = colon === -1 ? '' : data.slice(colon + 1)
     if (prefix === ACTION_PREFIX) {
       await handleActionPress(query, ref, chat.id, threadId, signal)
+      return
+    }
+    if (prefix === EXTENSION_PREFIX) {
+      let answer
+      try {
+        const { known, text } = await extensions.pressed(ref, query, extensionContext(chat.id, threadId, signal))
+        answer = known ? { text } : { text: tr('These buttons are no longer known.', 'Эти кнопки больше не действуют.', '这些按钮已失效。'), alert: true }
+      } catch (error) {
+        reportError('extension-press', error)
+        answer = { text: messageOf(error).slice(0, 200), alert: true }
+      }
+      await call('answerCallbackQuery', { callback_query_id: query.id, ...(answer.text === undefined ? {} : { text: answer.text.slice(0, 200), show_alert: answer.alert === true }) }, signal, 5000).catch(() => {})
       return
     }
     await call('answerCallbackQuery', { callback_query_id: query.id }, signal, 5000).catch(() => {})
@@ -6826,7 +6852,7 @@ export function apply(ctx, config) {
     /**
      * Add an extension to the bridge (README, "Extensions"); call it inside
      * `ctx.effect()` so it goes with the plugin that added it.
-     * @param extension - `{ name, inbound, outbound, liveDrafts, commands }`.
+     * @param extension - `{ name, inbound, outbound, liveDrafts, pressed, commands }`.
      * @returns the function that removes it.
      */
     extend: (extension) => extensions.add(extension),

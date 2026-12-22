@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.24.1
 
 - A large file no longer holds up its topic: presented files and the images of a final answer upload on their own queue, so the answer and the next queued prompt go out while an upload is still running. A file can now arrive after text that was sent later. Contributed by @huanyun945.
 

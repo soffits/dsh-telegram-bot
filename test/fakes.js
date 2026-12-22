@@ -211,6 +211,10 @@ export function makeTelegram() {
   const undeletable = new Set()
   /** Method -> retry_after values Telegram's flood control answers with, one per call, before it lets the method through. */
   const floods = new Map()
+  /** Method -> how many calls reach Telegram and get no answer. */
+  const lost = new Map()
+  /** Method -> how many calls never connect. */
+  const unreachable = new Map()
   /** Chats `getChat` knows, by id. */
   const chats = new Map()
   /** Files the bot can download, by file id: `{ data, ext }`. */
@@ -275,6 +279,22 @@ export function makeTelegram() {
         return chats.has(body.chat_id) ? deliver({ ok: true, result: chats.get(body.chat_id) }) : deliver({ ok: false, description: 'Bad Request: chat not found' })
       }
       calls.push({ method, body })
+      const faults = [[unreachable, false], [lost, true]].find(([table]) => table.get(method) > 0)
+      if (faults !== undefined) {
+        const [table, connected] = faults
+        table.set(method, table.get(method) - 1)
+        calls.at(-1)[connected ? 'lost' : 'unreachable'] = true
+        setTimeout(() => {
+          if (connected) {
+            const socket = new EventEmitter()
+            request.emit('socket', socket)
+            socket.emit('secureConnect')
+          }
+          request.emit('error', new Error(connected ? 'socket hang up' : 'connect ECONNREFUSED'))
+          request.emit('close')
+        })
+        return
+      }
       const flood = floods.get(method)?.shift()
       if (flood !== undefined) {
         calls.at(-1).flooded = true
@@ -331,7 +351,7 @@ export function makeTelegram() {
     messageId += 1
     pending.push({ update_id: updateId, message: { message_id: messageId, date: 1, chat: { id: 100, type: 'private', first_name: 'Annie' }, from: { id: 42 }, ...message } })
   }
-  return { fake, calls, push, pushCallback, missingThreads, goneThreads, undeletable, chats, floods, files }
+  return { fake, calls, push, pushCallback, missingThreads, goneThreads, undeletable, chats, floods, lost, unreachable, files }
 }
 
 /** Start the plugin against fresh fakes and an optional initial state. */

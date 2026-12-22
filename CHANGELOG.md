@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A large file no longer holds up its topic: presented files and the images of a final answer upload on their own queue, so the answer and the next queued prompt go out while an upload is still running. A file can now arrive after text that was sent later. Contributed by @huanyun945.
+
 ## 0.24.0
 
 - Extensions can have buttons: `pressed(press, context)` gets the presses on inline buttons an extension sent with `callback_data` `ext:<name>:<data>`, and `context.answer(text, extra)` sends Markdown the way answers go, with buttons under it when wanted. Nothing changes for chats without such an extension.

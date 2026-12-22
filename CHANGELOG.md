@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.25.0
+
+- Every send into a topic (`telegram_send`, `dsh-telegram-send`, `telegramTopics.send`, presented files and reply images) now has a receipt written before it leaves and closed after it: confirmed, failed, partial or uncertain.
+- A send that may have reached Telegram is no longer repeated. A timed-out send used to be retried on other routes and could arrive twice; now it fails as unconfirmed, and so does a `dsh-telegram-send` request a restart interrupted, which used to be sent again. A request that never connected is still retried.
+- After a restart the topic is told what may not have arrived, and files that were still waiting to upload are sent.
+- `telegramTopics.send` takes an `operationId`: repeating it returns the first result instead of sending again.
+
 ## 0.24.2
 
 - Much less traffic to Telegram, after a chat was held by flood control for over an hour: each chat gets about one call a second after a short burst, live edits come every 1–1.5 s and don't queue up, and "typing…" is skipped when the chat is busy.

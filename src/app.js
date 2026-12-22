@@ -91,7 +91,7 @@ import { deliveredToTopic, isAutoCommandTopic, isTopicGone, resolveSendTarget, t
 import { spokenMediaOf } from './voice.js'
 import { createStickerLibrary, describeSticker, STICKER_PREVIEW_DIR } from './stickers.js'
 import { composePrompt, describeForward, DOWNLOAD_LIMIT_BYTES, downloadableFile, isForwarded, messageBody, repliedMessage, replyReference } from './message-context.js'
-import { createSentLog } from './sent-log.js'
+import { createSentLog, receiptedSend, showsTwice } from './sent-log.js'
 import { createPacer } from './pace.js'
 import { createExtensions, describeCommand, EXTENSION_PREFIX } from './extensions.js'
 import { ACTION_PREFIX, actionKeyboard, checkActions, createActionStore, outcomeKeyboard, parseActionData, pressEvent } from './actions.js'
@@ -804,6 +804,10 @@ export function apply(ctx, config) {
         return result
       } catch (error) {
         lastError = error
+        if (error?.maybeSent === true && receiptedSend.getStore() === true && showsTwice(method)) {
+          error.uncertain = true
+          throw error
+        }
         if (signal.aborted) throw error
         if (error?.telegram === true) {
           // Edits are addressed by message id; a rejected thread id must not
@@ -896,7 +900,9 @@ export function apply(ctx, config) {
    * @param body - serialized JSON body.
    * @param signal - runtime lifetime.
    * @param timeoutMs - socket inactivity bound.
-   * @returns the Bot API result.
+   * @returns the Bot API result. An error carries `maybeSent` when Telegram may
+   *   have acted on the request: it left over an established connection and no
+   *   answer came, or a server error did.
    */
   function requestOnce(target, token, method, body, signal, timeoutMs, contentType = 'application/json') {
     return new Promise((resolve, reject) => {
@@ -915,6 +921,7 @@ export function apply(ctx, config) {
         timeout: timeoutMs,
         agent: false,
       }
+      let connected = false
       const request = https.request(options, (response) => {
         let data = ''
         response.setEncoding('utf8')
@@ -927,12 +934,15 @@ export function apply(ctx, config) {
           try {
             parsed = JSON.parse(data)
           } catch {
-            reject(new Error(`Telegram ${method} returned non-JSON HTTP ${response.statusCode}`))
+            const error = new Error(`Telegram ${method} returned non-JSON HTTP ${response.statusCode}`)
+            error.maybeSent = response.statusCode >= 500
+            reject(error)
             return
           }
           if (parsed?.ok !== true) {
             const error = new Error(parsed?.description ?? `Telegram API HTTP ${response.statusCode}`)
             error.telegram = true
+            error.maybeSent = parsed?.error_code >= 500
             if (typeof parsed?.parameters?.retry_after === 'number') {
               error.retryAfter = parsed.parameters.retry_after
             }
@@ -948,8 +958,12 @@ export function apply(ctx, config) {
         signal.removeEventListener('abort', abort)
         fn(value)
       }
+      request.on('socket', (socket) => socket.once('secureConnect', () => { connected = true }))
       request.on('timeout', () => request.destroy(new Error(`Telegram ${method} timed out`)))
-      request.on('error', finish(reject))
+      request.on('error', finish((error) => {
+        error.maybeSent = connected
+        reject(error)
+      }))
       request.on('close', () => signal.removeEventListener('abort', abort))
       request.end(body)
     })
@@ -1350,10 +1364,12 @@ export function apply(ctx, config) {
    * @param options - `format`: `markdown` (default; converted to MarkdownV2),
    *   `html` (Telegram HTML, sent as is) or `plain`; `extra`: more
    *   sendMessage fields, such as `disable_notification`.
-   * @returns the Bot API result, or undefined.
+   * @returns the Bot API result.
+   * @throws when Telegram does not take the message.
    */
   async function sendAnswer(chatId, text, signal, threadId, { format = 'markdown', extra = {} } = {}) {
-    if (format === 'plain') return sendPlain(chatId, text, signal, threadId, extra)
+    const plain = () => call('sendMessage', { chat_id: chatId, ...topicTarget(chatId, threadId), ...extra, text }, signal)
+    if (format === 'plain') return plain()
     const html = format === 'html'
     try {
       return await call('sendMessage', {
@@ -1368,7 +1384,7 @@ export function apply(ctx, config) {
       if (!isTelegramParseError(detail)) throw error
       if (!signal.aborted) warn(`${html ? 'HTML' : 'MarkdownV2'} send failed, falling back to plain text: ${detail}`)
       await publishStatus({ lastFormatFallback: detail })
-      return sendPlain(chatId, text, signal, threadId, extra)
+      return plain()
     }
   }
 
@@ -3996,13 +4012,32 @@ export function apply(ctx, config) {
     }
   }
 
+  /** A queued receipt for one file waiting to be uploaded into a topic. */
+  function openFileReceipt(chat, path, { sessionId, label, quiet }) {
+    return sentLog.open({
+      status: 'queued',
+      chatId: chat.chatId,
+      threadId: chat.threadId,
+      topic: state.topicNames?.[`${chat.chatId}:${chat.threadId}`] ?? null,
+      files: [basename(path)],
+      path,
+      quiet,
+      fromSession: sessionId ?? null,
+      label,
+      boundSession: sessionId ?? null,
+      recorded: true,
+    })
+  }
+
   /**
    * Register media work on the topic's serial media queue. The optional text
    * barrier is captured when the work is registered, so later text edits do not
-   * wait for the upload.
+   * wait for the upload. Each file's receipt is written at once, so a file
+   * still waiting when the bot stops is uploaded by the next run.
    * @param chat - topic state.
    * @param paths - absolute paths.
-   * @param options - `{ sessionId, turn, label, quiet }` captured for the task.
+   * @param options - `{ sessionId, turn, label, quiet }` captured for the task,
+   *   and the `receipts` of files an earlier run left queued.
    * @param barrier - preceding text work, if any.
    */
   function enqueueMediaFiles(chat, paths, options, barrier) {
@@ -4013,12 +4048,13 @@ export function apply(ctx, config) {
       quiet: options.quiet === true,
       paths: [...paths],
     }
+    const receipts = options.receipts ?? Promise.all(snapshot.paths.map((path) => openFileReceipt(chat, path, snapshot)))
     const beforeMedia = barrier ?? Promise.resolve()
     chat.mediaQueue = (chat.mediaQueue ?? Promise.resolve())
       .catch(() => {})
       .then(async () => {
         await beforeMedia.catch(() => {})
-        await forwardFiles(chat, snapshot.paths, snapshot)
+        await forwardFiles(chat, snapshot.paths, await receipts, snapshot)
       })
       .catch((error) => reportError('forward-file', error))
   }
@@ -4064,46 +4100,48 @@ export function apply(ctx, config) {
   /**
    * Upload files the session showed its user (present, or local images in
    * the final reply) into the session's topic, so a reader on Telegram sees
-   * what the Web UI shows. Uses the telegram_send limits and send log; the
+   * what the Web UI shows. Uses the telegram_send limits and receipts; the
    * session already has these files, so nothing is recorded back into it.
-   * A file that cannot be sent gets a short note in the topic instead.
+   * A file that cannot be sent gets a short note in the topic instead. Once
+   * the bot is stopping, the rest stays queued for the next run.
    * @param chat - topic state.
    * @param paths - absolute paths.
+   * @param receipts - one queued receipt per path.
    * @param options - `{ sessionId, turn, label, quiet }`; `quiet` skips the
    *   note for files that cannot be read (a broken image link).
    */
-  async function forwardFiles(chat, paths, { sessionId, turn, label, quiet = false }) {
+  async function forwardFiles(chat, paths, receipts, { sessionId, turn, label, quiet = false }) {
     const failed = []
-    for (const path of paths) {
-      if (!claimTurnFile(chat, sessionId, turn, path)) continue
+    for (const [index, path] of paths.entries()) {
+      if (bridgeAbort.signal.aborted) return
+      const receipt = receipts[index]
+      if (!claimTurnFile(chat, sessionId, turn, path)) {
+        await sentLog.discard(receipt)
+        continue
+      }
       let file
       try {
         file = await readUploadFile(path)
       } catch (error) {
+        await sentLog.discard(receipt)
         warn(`${label}: ${path} not sent to topic ${chat.threadId}: ${messageOf(error)}`)
         if (!quiet) failed.push(`${basename(path)}: ${messageOf(error)}`)
         continue
       }
+      await sentLog.settle(receipt, { status: 'pending' })
       try {
-        const result = await uploadFile(chat.chatId, chat.threadId, file, bridgeAbort.signal)
-        await sentLog.record({
-          chatId: chat.chatId,
-          threadId: chat.threadId,
-          topic: state.topicNames?.[`${chat.chatId}:${chat.threadId}`] ?? null,
-          messageIds: result?.message_id === undefined ? [] : [result.message_id],
-          text: '',
-          files: [file.name],
-          fromSession: sessionId ?? null,
-          job: null,
-          label,
-          boundSession: sessionId ?? null,
-          recorded: true,
-        }).catch((error) => reportError('sent-log', error))
+        const result = await receiptedSend.run(true, () => uploadFile(chat.chatId, chat.threadId, file, bridgeAbort.signal))
+        await sentLog.settle(receipt, { status: 'confirmed', messageIds: result?.message_id === undefined ? [] : [result.message_id] })
       } catch (error) {
+        if (bridgeAbort.signal.aborted) {
+          if (error?.uncertain !== true) await sentLog.settle(receipt, { status: 'queued' })
+          return
+        }
+        await sentLog.settle(receipt, { status: error?.uncertain === true ? 'uncertain' : 'failed', error: messageOf(error) })
         reportError('forward-file', error)
         // A deleted topic has dropped its binding; nothing more can go there.
         if (isTopicGone(messageOf(error))) return
-        failed.push(`${file.name}: ${messageOf(error)}`)
+        failed.push(`${file.name}: ${error?.uncertain === true ? unconfirmedFile() : messageOf(error)}`)
       }
     }
     if (failed.length > 0) {
@@ -4111,6 +4149,48 @@ export function apply(ctx, config) {
         .catch((error) => reportError('forward-file', error))
     }
   }
+
+  /** What an upload Telegram never answered says in the topic. */
+  function unconfirmedFile() {
+    return tr('Telegram did not confirm it, so it may already be above', 'Telegram не подтвердил отправку, файл может быть уже выше', 'Telegram 没有确认，文件可能已经在上面了')
+  }
+
+  /**
+   * Finish what an earlier run left open: upload the files that never left, and
+   * tell each topic which sends may not have arrived.
+   * @param signal - runtime lifetime.
+   */
+  async function finishInterrupted(signal) {
+    const unsure = new Map()
+    for (const receipt of await sentLog.takeInterrupted()) {
+      const { chatId, threadId } = receipt
+      if (receipt.status !== 'queued') {
+        const key = `${chatId}:${threadId}`
+        const what = [excerpt(receipt.text), ...(receipt.files ?? []), receipt.sticker?.emoji].filter(Boolean).join(', ')
+        unsure.set(key, { chatId, threadId, items: [...(unsure.get(key)?.items ?? []), `• ${what}`] })
+        continue
+      }
+      const chat = await chatFor(chatId, threadId)
+      enqueueMediaFiles(chat, [receipt.path], { sessionId: receipt.fromSession ?? undefined, label: receipt.label, quiet: receipt.quiet, receipts: Promise.resolve([receipt]) })
+    }
+    for (const { chatId, threadId, items } of unsure.values()) {
+      const head = tr(
+        'The bot stopped while sending this, so it may not have arrived. Check above before sending it again:',
+        'Бот остановился во время отправки, поэтому это могло не дойти. Проверьте выше, прежде чем отправлять снова:',
+        '机器人在发送时停止了，下面这些可能没有送到。重发前请先看看上面：',
+      )
+      await sendPlain(chatId, `⚠️ ${head}\n${items.join('\n')}`.slice(0, MAX_TELEGRAM_TEXT), signal, threadId)
+    }
+  }
+
+  /** The first line of a sent text, short enough for a list. */
+  function excerpt(text) {
+    const line = String(text ?? '').split('\n')[0]
+    return line.length > 80 ? `${line.slice(0, 80)}…` : line
+  }
+
+  /** Why a send is refused once Telegram may already hold it. */
+  const UNCONFIRMED_SEND = 'Telegram did not confirm this send, so it may or may not be in the chat. It is not sent again; check the topic first.'
 
   /** How sendToTopic's text may be written. */
   const SEND_FORMATS = ['markdown', 'html', 'plain']
@@ -4197,10 +4277,14 @@ export function apply(ctx, config) {
   /**
    * Send text and files into a topic, addressed by its thread id, and
    * record them in the session bound to that topic without starting a turn.
-   * The Host service, the agent tool and the file spool all use this.
+   * The Host service, the agent tool and the file spool all use this. A
+   * receipt is written before anything leaves; the same `operationId` again
+   * returns what happened the first time instead of sending it twice.
    * Errors a retry cannot fix (an unknown thread id, a bad file, a send that
-   * already reached Telegram in part) carry `retryable: false`.
-   * @param request - `{ to, chat, text, files, from, format, silent, asVoice }`;
+   * reached Telegram in part or may have) carry `retryable: false`.
+   * @param request - `{ to, chat, text, files, from, format, silent, asVoice,
+   *   operationId }`; `operationId` names this send, so that a repeat of it is
+   *   not sent again;
    *   `to` is the topic's thread id; the message goes to the chat the bot saw
    *   that thread in, or to `chat` when given (needed only when two chats
    *   share the id); `from` may hold `label` (who sent it), `job` (a job name)
@@ -4218,6 +4302,13 @@ export function apply(ctx, config) {
   async function sendToTopic(request, signal = bridgeAbort.signal) {
     await stateReady
     if (lifetime === undefined) throw new Error('The Telegram bot is not running.')
+    const operationId = typeof request?.operationId === 'string' && request.operationId.length > 0 ? request.operationId : undefined
+    const earlier = operationId === undefined ? undefined : await sentLog.operation(operationId)
+    if (earlier?.status === 'confirmed') {
+      const { chatId, threadId, topic, boundSession, recorded, messageIds } = earlier
+      return { chatId, threadId, topic, sessionId: boundSession, recorded, messageIds }
+    }
+    if (earlier !== undefined && earlier.status !== 'failed') throw finalError(UNCONFIRMED_SEND)
     const text = typeof request?.text === 'string' ? request.text : ''
     const paths = Array.isArray(request?.files) ? request.files.map(String) : []
     // A sticker library entry (`{ id, fileId, emoji, setName }`).
@@ -4248,44 +4339,67 @@ export function apply(ctx, config) {
     // Read every file first, so a bad path fails before anything is sent.
     const files = []
     for (const path of paths) files.push(await readUploadFile(path))
+    const receipt = await sentLog.open({
+      operationId,
+      chatId,
+      threadId,
+      topic: target.name ?? null,
+      text: text.trim(),
+      files: files.map((file) => file.name),
+      ...(sticker === undefined ? {} : { sticker: { id: sticker.id ?? null, emoji: sticker.emoji ?? null, setName: sticker.setName ?? null } }),
+      fromSession: typeof request?.from?.sessionId === 'string' ? request.from.sessionId : null,
+      job: typeof request?.from?.job === 'string' && request.from.job.trim().length > 0 ? request.from.job.trim() : null,
+      label: typeof request?.from?.label === 'string' ? request.from.label : null,
+      boundSession: state.threads[`${chatId}:${threadId}`] ?? null,
+    })
     const messageIds = []
     try {
-      if (text.trim().length > 0) {
-        const chunks = splitAnswerText(text.trim())
-        for (const [index, chunk] of chunks.entries()) {
-          const last = index === chunks.length - 1
-          const markup = last && actions !== undefined ? { reply_markup: { inline_keyboard: actionKeyboard(actionToken, actions.buttons) } } : {}
-          const result = await sendAnswer(chatId, chunk, signal, threadId, { format, extra: { ...extra, ...markup } })
-          if (result?.message_id === undefined) throw new Error('Telegram did not accept the message.')
-          messageIds.push(result.message_id)
-          if (last && actions !== undefined) await actionStore.add(actionToken, { ...actions, chatId, threadId, messageId: result.message_id })
+      await receiptedSend.run(true, async () => {
+        if (text.trim().length > 0) {
+          const chunks = splitAnswerText(text.trim())
+          for (const [index, chunk] of chunks.entries()) {
+            const last = index === chunks.length - 1
+            const markup = last && actions !== undefined ? { reply_markup: { inline_keyboard: actionKeyboard(actionToken, actions.buttons) } } : {}
+            const result = await sendAnswer(chatId, chunk, signal, threadId, { format, extra: { ...extra, ...markup } })
+            if (result?.message_id === undefined) throw new Error('Telegram did not accept the message.')
+            messageIds.push(result.message_id)
+            if (last && actions !== undefined) await actionStore.add(actionToken, { ...actions, chatId, threadId, messageId: result.message_id })
+          }
         }
-      }
-      if (sticker !== undefined) {
-        const result = await call('sendSticker', { chat_id: chatId, ...topicTarget(chatId, threadId), ...extra, sticker: sticker.fileId }, signal)
-        if (result?.message_id !== undefined) messageIds.push(result.message_id)
-      }
-      // The bound session sending into its own topic: present later in the
-      // same turn skips these files.
-      const own = typeof request?.from?.sessionId === 'string' && state.threads[`${chatId}:${threadId}`] === request.from.sessionId
-        ? chatForSession(request.from.sessionId)
-        : undefined
-      for (const file of files) {
-        if (own !== undefined) claimTurnFile(own, own.sessionId, own.activeTurn, file.path)
-        const result = await uploadFile(chatId, threadId, file, signal, { asVoice: request?.asVoice === true, silent })
-        if (result?.message_id !== undefined) messageIds.push(result.message_id)
-      }
-      // The turn already said something in its topic (a sticker, a file, a
-      // message), so an empty final answer needs no "Done" placeholder.
-      if (own !== undefined && messageIds.length > 0) markTurnSent(own, own.activeTurn)
+        if (sticker !== undefined) {
+          const result = await call('sendSticker', { chat_id: chatId, ...topicTarget(chatId, threadId), ...extra, sticker: sticker.fileId }, signal)
+          if (result?.message_id !== undefined) messageIds.push(result.message_id)
+        }
+        // The bound session sending into its own topic: present later in the
+        // same turn skips these files.
+        const own = typeof request?.from?.sessionId === 'string' && state.threads[`${chatId}:${threadId}`] === request.from.sessionId
+          ? chatForSession(request.from.sessionId)
+          : undefined
+        for (const file of files) {
+          if (own !== undefined) claimTurnFile(own, own.sessionId, own.activeTurn, file.path)
+          const result = await uploadFile(chatId, threadId, file, signal, { asVoice: request?.asVoice === true, silent })
+          if (result?.message_id !== undefined) messageIds.push(result.message_id)
+        }
+        // The turn already said something in its topic (a sticker, a file, a
+        // message), so an empty final answer needs no "Done" placeholder.
+        if (own !== undefined && messageIds.length > 0) markTurnSent(own, own.activeTurn)
+      })
     } catch (error) {
+      const unconfirmed = error?.uncertain === true
+      const partial = messageIds.length > 0
+      // A send the bot's own stop cut off stays open, and the next run says so
+      // in the topic.
+      const cutOff = bridgeAbort.signal.aborted && (partial || unconfirmed)
+      await sentLog.settle(receipt, { status: cutOff ? 'pending' : partial ? 'partial' : unconfirmed ? 'uncertain' : 'failed', messageIds, error: messageOf(error) })
       // call() has already dropped the topic's binding and name.
       if (isTopicGone(messageOf(error))) {
         throw finalError(`Telegram thread ${threadId} no longer exists; the bot forgot it.`)
       }
       // Part of it is in Telegram already; sending again would repeat that part.
-      throw messageIds.length > 0 ? finalError(`${messageOf(error)} (after ${messageIds.length} message(s) were sent)`) : error
+      if (partial) throw finalError(`${messageOf(error)} (after ${messageIds.length} message(s) were sent)`)
+      throw unconfirmed ? finalError(`${messageOf(error)}: ${UNCONFIRMED_SEND}`) : error
     }
+    await sentLog.settle(receipt, { status: 'confirmed', messageIds })
     let sessionId = state.threads[`${chatId}:${threadId}`]
     const sender = senderOf(request?.from)
     let recorded = false
@@ -4342,24 +4456,7 @@ export function apply(ctx, config) {
         reportError('topic-send-record', error)
       }
     }
-    try {
-      await sentLog.record({
-        chatId,
-        threadId,
-        topic: target.name ?? null,
-        messageIds,
-        text: text.trim(),
-        files: files.map((file) => file.name),
-        ...(sticker === undefined ? {} : { sticker: { id: sticker.id ?? null, emoji: sticker.emoji ?? null, setName: sticker.setName ?? null } }),
-        fromSession: typeof request?.from?.sessionId === 'string' ? request.from.sessionId : null,
-        job: typeof request?.from?.job === 'string' && request.from.job.trim().length > 0 ? request.from.job.trim() : null,
-        label: typeof request?.from?.label === 'string' ? request.from.label : null,
-        boundSession: typeof sessionId === 'string' ? sessionId : null,
-        recorded,
-      })
-    } catch (error) {
-      reportError('sent-log', error)
-    }
+    await sentLog.settle(receipt, { boundSession: typeof sessionId === 'string' ? sessionId : null, recorded })
     await publishStatus({ lastTopicSend: { threadId, topic: target.name ?? null, at: new Date().toISOString(), recorded } })
     return {
       chatId,
@@ -5730,8 +5827,7 @@ export function apply(ctx, config) {
         try {
           for (const [chunkIndex, chunk] of chunks.entries()) {
             const body = chunkIndex === 0 ? `**${label}** · ${title}\n\n${chunk}` : chunk
-            const sent = await sendAnswer(chat.id, body, signal, threadId)
-            if (sent === undefined) throw new Error(`Telegram did not accept ${label} (${chunkIndex + 1}/${chunks.length})`)
+            await sendAnswer(chat.id, body, signal, threadId)
           }
         } catch (error) {
           reportError('last-send', error)
@@ -6648,6 +6744,7 @@ export function apply(ctx, config) {
         // Menu publication and the startup notice must never delay getUpdates.
         // Either request can be rate-limited or time out independently.
         void publishCommands(tokenLifetime.signal)
+        void finishInterrupted(tokenLifetime.signal).catch((error) => reportError('receipts', error))
         void unpinLegacyGoalPanels(tokenLifetime.signal)
         void checkForumConfiguration(me, tokenLifetime.signal)
         void notifyAll(
@@ -6839,7 +6936,9 @@ export function apply(ctx, config) {
   /** Topic sending for other plugins: `ctx.get('telegramTopics').send(...)`. */
   const topicService = {
     /**
-     * @param request - `{ to, chat, text, files, from, format, silent, asVoice }`:
+     * @param request - `{ to, chat, text, files, from, format, silent, asVoice,
+     *   operationId }`: `operationId` names the send, so a repeat of it after a
+     *   restart is not sent again;
      *   `to` is the topic's thread id, sent to the chat that owns it (`chat`
      *   picks one when several chats share the id), `text` Markdown unless
      *   `format` says `html` or `plain`, `files` absolute paths, `from`
@@ -6847,7 +6946,7 @@ export function apply(ctx, config) {
      *   notification sound, `asVoice` Opus/Ogg files as voice messages,
      *   `actions` buttons whose press is emitted for the scheduler (src/actions.js).
      */
-    send: ({ to, chat, text, files = [], from, format, silent, asVoice, actions } = {}) => sendToTopic({ to, chat, text, files, from, format, silent, asVoice, actions }),
+    send: ({ to, chat, text, files = [], from, format, silent, asVoice, actions, operationId } = {}) => sendToTopic({ to, chat, text, files, from, format, silent, asVoice, actions, operationId }),
     /** @returns the topics the bot knows in every chat: chat id, thread id, last known name, bound session. */
     topics: () => knownTopicKeys()
       .map((key) => {
@@ -6987,7 +7086,7 @@ export function apply(ctx, config) {
   /** Requests written by `dsh-telegram-send` or any process with DSH home access. */
   const outbox = createSpool({
     dir: OUTBOX_DIR,
-    handle: (request) => sendToTopic(request),
+    handle: (request) => sendToTopic({ ...request, operationId: request.id }),
     ready: () => lifetime !== undefined && !bridgeAbort.signal.aborted,
     onError: (error) => reportError('outbox', error),
   })

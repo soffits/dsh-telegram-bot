@@ -48,7 +48,7 @@ BotFather: **Bot Settings → Threaded mode → Enable**. Leave **Disallow users
   ✓ 5 done
   ```
 - `/agents` lists the session's running and most recent subagents (up to eight, nested ones included), with their state, model, time, when they started and the beginning of their last report (the last message they sent their parent, or their final answer). It reads DSH's saved sessions, so it also covers subagents from before a restart; one cut off by a restart shows as interrupted.
-- Inline controls for model, reasoning effort, permission mode and context usage. The model picker offers every provider and model of the Web UI's model picker (provider first, then its models, with paging) and switches only that session: the default for new sessions stays as it is (the Web UI's picker would save the pick as the default). The panel always shows the model the session runs now; `/new` starts the next session on the model picked in the topic, or on the default when none was picked.
+- Inline controls for model, reasoning effort, permission mode and context usage. The model picker offers every provider and model of the Web UI's model picker (provider first, then its models, with paging) and switches only that session: the default for new sessions stays as it is (the Web UI's picker would save the pick as the default). The panel always shows the model the session runs now; `/new` starts the next session on the model picked in the topic, or on the default when none was picked. A chat can have its own default ([`chatDefaultModels`](#configure)).
 - Tool approvals with **Deny** / **Allow** buttons.
 - `ask_user_question` support: options, multi-select, custom answers and plan review.
 - Documents and photos sent in a session topic are saved as DSH attachments and passed to the agent.
@@ -98,6 +98,7 @@ Restart `dsh web` after installing or updating the plugin. Then open **Settings 
 | `tokenRef` | Credential/env name for the token; default `TELEGRAM_BOT_TOKEN` |
 | `cwd` | Working directory for Telegram-created sessions |
 | `agentPreset` | Preset mounted for Telegram sessions; default `standard` |
+| `chatDefaultModels` | A default model per chat, by chat id (a private chat's id is its user's id); see [Default model per chat](#default-model-per-chat) |
 | `timeZone` | IANA zone of the people writing to the bot, such as `Europe/Berlin`; message times are shown in it and DSH gets it as each prompt's client zone, so the [time-context](https://www.npmjs.com/package/@deepseek-ai/dsh-time-context) clock reads in that zone instead of asking for one. Empty (default) means the DSH process's zone |
 | Allowed users | Telegram user ids or `@usernames` |
 | Allowed chats | Telegram chat ids or `@channelnames` |
@@ -117,9 +118,24 @@ Restart `dsh web` after installing or updating the plugin. Then open **Settings 
 | Bot language | `en` (default), `ru` or `zh` |
 | Enable bot | Start or pause Telegram polling |
 
-The voice fields, the name fields, `timeZone`, `controlChat` and `busyMessages` have no controls on the settings page yet; set them in the profile's `cordis.patch.yml` under the `telegram-bot` row's `config`.
+The voice fields, the name fields, `timeZone`, `controlChat`, `busyMessages` and `chatDefaultModels` have no controls on the settings page yet; set them in the profile's `cordis.patch.yml` under the `telegram-bot` row's `config`.
 
 The token field only reports whether a token is configured. A token supplied through the environment cannot be overwritten from the page.
+
+### Default model per chat
+
+New sessions start on DSH's default model. `chatDefaultModels` gives a chat its own: its new topics, `/new` and new `/workspace` sessions start on it, while other chats keep the DSH default.
+
+```yaml
+config:
+  chatDefaultModels:
+    "123456789":
+      provider: anthropic
+      model: claude-sonnet-5
+      reasoningEffort: high
+```
+
+`provider` and `model` are the ids in the model picker and both are required; without `reasoningEffort` the model's own default effort applies. Sessions that already exist keep their model, and a model picked in a topic still wins there, `/new` included. If the model is not offered (or refuses the effort), the session starts on the DSH default and the log says why.
 
 ### Language
 

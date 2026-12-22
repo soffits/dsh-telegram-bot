@@ -9,6 +9,7 @@ import { enqueue, waitForResult } from '@soffits/dsh-plugin-sdk/channel'
 import { OUTBOX_DIR } from '../src/constants.js'
 import { isAutoCommandTopic, isPlaceholderTitle, isTopicGone, plannedTitle, resolveSendTarget, sessionTitleOf, titleTask, topicNameOf } from '../src/topics.js'
 import { CATALOG_GROUPS, GEMINI, OPUS, start, wait } from './fakes.js'
+import { Config } from '../src/config.js'
 
 /** Find the latest message whose inline keyboard has a button with this callback prefix. */
 function picker(calls, prefix) {
@@ -1968,6 +1969,88 @@ test('/new starts on the default unless a model was picked in the topic', async 
     const second = run.host.live.get('session-2')
     assert.deepEqual(second.session.events.filter((event) => event.type === 'model/selection'), [], 'follows the default')
     assert.deepEqual(run.host.defaults.saved, [], '/new does not change the default')
+  } finally {
+    run.stop()
+  }
+})
+
+const SONNET_LOW = { provider: 'anthropic', model: 'claude-sonnet-5', reasoningEffort: 'low' }
+const chosenModels = (agent) => agent.session.events.filter((event) => event.type === 'model/selection')
+
+test('a chat with its own default model starts new sessions on it, and /new keeps a model picked in the topic', async () => {
+  const { chatDefaultModels } = Config({ chatDefaultModels: { 100: SONNET_LOW } })
+  const run = await start({ chatDefaultModels })
+  const topicModel = async () => run.host.live.get((await run.readState()).threads['100:7001']).model.current()
+  try {
+    run.telegram.push({ message_thread_id: 1, text: 'hello' })
+    await wait(200)
+    assert.deepEqual(await topicModel(), SONNET_LOW)
+    run.telegram.push({ message_thread_id: 7001, text: '/new' })
+    await wait(250)
+    assert.equal((await run.readState()).threads['100:7001'], 'session-2')
+    assert.deepEqual(await topicModel(), SONNET_LOW)
+    assert.equal(panelOf(run.telegram.calls).effort, '🧠 Effort: Low')
+    run.telegram.pushCallback(7001, 'e:high', panelOf(run.telegram.calls).messageId)
+    await wait(200)
+    run.telegram.push({ message_thread_id: 7001, text: '/new' })
+    await wait(250)
+    assert.equal((await run.readState()).threads['100:7001'], 'session-3')
+    assert.deepEqual(await topicModel(), { ...SONNET_LOW, reasoningEffort: 'high' }, 'the pick wins')
+    assert.deepEqual(run.host.defaults.saved, [], 'the deployment default is left alone')
+  } finally {
+    run.stop()
+  }
+})
+
+test('a chat without its own default model follows the deployment default', async () => {
+  const run = await start({ chatDefaultModels: { '-500': SONNET_LOW } })
+  try {
+    run.telegram.push({ message_thread_id: 1, text: 'hello' })
+    await wait(200)
+    assert.deepEqual(chosenModels(run.host.live.get('session-1')), [])
+  } finally {
+    run.stop()
+  }
+})
+
+for (const [why, configured] of [
+  ['the catalog does not list', { provider: 'anthropic', model: 'claude-opus-9' }],
+  ['the host refuses', { ...SONNET_LOW, reasoningEffort: 'ultra' }],
+]) {
+  test(`a chat default ${why} leaves the session on the deployment default, warns once and still answers`, async () => {
+    const run = await start({ chatDefaultModels: { 100: configured } }, {}, ({ host }) => {
+      const check = host.services.llm.resolveCallConfig
+      host.services.llm.resolveCallConfig = async (selection) => {
+        if (selection.reasoningEffort === 'ultra') throw new Error('unsupported reasoning effort "ultra"')
+        return check(selection)
+      }
+    })
+    try {
+      run.telegram.push({ message_thread_id: 1, text: 'hello' })
+      await wait(250)
+      const agent = run.host.live.get('session-1')
+      assert.deepEqual(chosenModels(agent), [])
+      assert.deepEqual(agent.model.current(), OPUS)
+      assert.equal(run.host.logs.filter((line) => line.startsWith('W ') && line.includes(configured.model)).length, 1)
+      assert.ok(agent.received.some((message) => message.content.some((part) => part.text === 'hello')), 'the message reaches the agent')
+    } finally {
+      run.stop()
+    }
+  })
+}
+
+test('a removed model gives way to the chat default before the deployment default', async () => {
+  const run = await start({ chatDefaultModels: { 100: SONNET_LOW } }, {
+    sessions: { 'session-old': { sessionId: 'session-old', chatId: 100, threadId: 7001, title: 'Chat-1' } },
+    threads: { '100:7001': 'session-old' },
+  })
+  try {
+    const old = run.host.makeAgent('session-old', '/tmp/default-workspace')
+    old.model.select({ provider: 'gone-provider', model: 'x' })
+    run.telegram.push({ message_thread_id: 7001, text: 'hello' })
+    await wait(250)
+    assert.deepEqual(old.model.current(), SONNET_LOW)
+    assert.equal(texts(run.telegram.calls, 7001).filter((text) => /is gone; this topic now uses Claude Sonnet 5/.test(text)).length, 1)
   } finally {
     run.stop()
   }

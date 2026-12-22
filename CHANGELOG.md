@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.22.0
+
+- A chat can have its own default model: `chatDefaultModels` maps a chat id (a private chat's id is its user's id) to `provider`, `model` and an optional `reasoningEffort`. That chat's new sessions start on it, and a topic whose model was removed moves to it; a model picked in a topic still wins, and other chats follow DSH's default as before. A model that is not offered falls back to the DSH default with a warning in the log.
+
 ## 0.21.0
 
 - Needs DeepSeek Harness 0.3. DSH 0.3 puts input a cut turn had already taken back into the inbox itself, so the bot no longer hands such messages over a second time, and the tool icon for the removed `working_directory` tool is gone. On DSH 0.2 stay on 0.20.3.

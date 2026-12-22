@@ -96,6 +96,7 @@ import { catalogKey, modelByKey, pageOf, providerByKey } from './models.js'
 import {
   allowedChatsOf,
   allowedUsersOf,
+  chatDefaultModelOf,
   controlChatOf,
   chatAllowed,
   isEnabled,
@@ -2109,16 +2110,16 @@ export function apply(ctx, config) {
    * model); the raw agent registry is the headless fallback.
    * @param chat - chat bridge state.
    * @param options - `model`: selection a newly created session starts with
-   *   (`/new` carries the previous session's model); ignored on resume.
+   *   (`/new` carries the topic's picked model); ignored on resume.
    * @returns the live agent.
    */
   /**
    * Move a topic's session off a model the catalog no longer offers (a
    * removed provider or a dropped model: every turn would fail before any
-   * request, so no fallback can help). The session goes to the current
-   * default, a stale per-topic pick is dropped, and the topic gets one line
-   * about it. A model that is merely failing now, or no catalog, changes
-   * nothing.
+   * request, so no fallback can help). The session goes to the chat's
+   * configured model, else the deployment default, a stale per-topic pick is
+   * dropped, and the topic gets one line about it. A model that is merely
+   * failing now, or no catalog, changes nothing.
    * @param chat - chat bridge state.
    * @param agent - the session's live agent.
    */
@@ -2132,9 +2133,10 @@ export function apply(ctx, config) {
       }
       const current = agent.model?.current?.()
       if (!isGoneModel(catalog, current)) return
-      const fallback = defaultModelOf(ctx)
-      if (fallback === undefined || isGoneModel(catalog, fallback)) return
-      await selectSessionModel(ctx, agent, fallback)
+      const candidates = [chatDefaultModelOf(config, chat.chatId), defaultModelOf(ctx)]
+        .filter((selection) => selection !== undefined && !isGoneModel(catalog, selection))
+      const fallback = await selectFirstModel(agent, chat.chatId, candidates)
+      if (fallback === undefined) return
       warn(`${agent.session?.id ?? agent.id} was on ${current.provider}/${current.model}, which is not offered any more; it continues on ${fallback.provider}/${fallback.model}`)
       const name = (selection) => findModel(catalog, selection)?.model.name ?? `${selection.provider}/${selection.model}`
       await send(
@@ -2186,7 +2188,7 @@ export function apply(ctx, config) {
 
     const agent = await createSession(ctx, { cwd: targetCwd, preset: presetOf(), setup, agentOptions: defaultAgentOptions(), warn })
     const sessionId = agent.session?.id ?? agent.id
-    await startModel(agent, options.model)
+    await startModel(agent, chat.chatId, options.model)
     await claimForTopic(agent, chat)
     await bindSession(chat, sessionId, '', targetCwd)
     await attachToWorkspace(ctx, sessionId, targetCwd, warn)
@@ -2197,25 +2199,44 @@ export function apply(ctx, config) {
   }
 
   /**
-   * Start a new session on a carried-over model. A model equal to the
-   * default is left unrecorded, so the session follows the default like a new
-   * Web session until its first request; a model the catalog no longer
-   * offers is skipped, so the session is not born unable to answer.
+   * Start a new session on the topic's picked model (`/new`), else on the
+   * chat's configured one; one the catalog or host refuses is skipped, so the
+   * session is not born unable to answer. With neither it stays unrecorded and
+   * follows the deployment default like a new Web session until its first
+   * request, and so does a pick equal to that default.
    * @param agent - the new session's agent.
-   * @param selection - model to start with, or undefined for the default.
+   * @param chatId - chat the session is created for.
+   * @param picked - model picked in the topic, if any.
    */
-  async function startModel(agent, selection) {
-    if (selection === undefined || sameSelection(selection, defaultModelOf(ctx))) return
+  async function startModel(agent, chatId, picked) {
+    const configured = chatDefaultModelOf(config, chatId)
+    if (configured === undefined && (picked === undefined || sameSelection(picked, defaultModelOf(ctx)))) return
     const catalog = await modelCatalog.load()
-    if (catalog !== undefined && findModel(catalog, selection) === undefined) {
-      warn(`${selection.provider}/${selection.model} is not offered any more; the new session uses the default model`)
-      return
+    const offered = [picked, configured].filter((selection) => {
+      if (selection === undefined) return false
+      if (catalog === undefined || findModel(catalog, selection) !== undefined) return true
+      warn(`chat ${chatId}: ${selection.provider}/${selection.model} is not offered; the new session uses the default instead`)
+      return false
+    })
+    await selectFirstModel(agent, chatId, offered)
+  }
+
+  /**
+   * @param agent - session agent to switch.
+   * @param chatId - its chat, for the log.
+   * @param selections - models in order of preference.
+   * @returns the first one the host accepted, if any.
+   */
+  async function selectFirstModel(agent, chatId, selections) {
+    for (const selection of selections) {
+      try {
+        await selectSessionModel(ctx, agent, selection)
+        return selection
+      } catch (error) {
+        warn(`chat ${chatId}: ${agent.session?.id ?? agent.id} cannot use ${selection.provider}/${selection.model}: ${messageOf(error)}`)
+      }
     }
-    try {
-      agent.model.select(selection)
-    } catch (error) {
-      warn(`could not start ${agent.session?.id ?? agent.id} on ${selection.provider}/${selection.model}: ${messageOf(error)}`)
-    }
+    return undefined
   }
 
   /** Stop a pending stream edit timer. */

@@ -53,6 +53,16 @@ export const Config = z.object({
   /** Agent preset mounted for Telegram-created sessions when presets exist. */
   agentPreset: z.string().default('standard').volatile(),
   /**
+   * Model that new sessions of a chat start on instead of the deployment
+   * default, by chat id (a private chat's id is its user's id). Without
+   * `reasoningEffort` the model's own default effort applies.
+   */
+  chatDefaultModels: z.dict(z.object({
+    provider: z.string().required(),
+    model: z.string().required(),
+    reasoningEffort: z.string(),
+  })).default({}).volatile(),
+  /**
    * Time zone of the people writing to the bot (IANA name such as
    * `Europe/Berlin`). Each prompt's notice says when the message was sent in
    * this zone, and DSH gets it as the prompt's client zone. Empty means the

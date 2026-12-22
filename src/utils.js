@@ -63,6 +63,14 @@ function allowedChatsOf(config) {
   return Array.isArray(value) ? value : []
 }
 
+/** @returns the model configured for new sessions of this chat, if any. */
+function chatDefaultModelOf(config, chatId) {
+  const entry = readLive(config.chatDefaultModels, {})[String(chatId)]
+  if (entry === undefined) return undefined
+  const { provider, model, reasoningEffort } = entry
+  return { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) }
+}
+
 /**
  * The chat that gets lifecycle notices (bot enabled, Threaded mode warnings):
  * `controlChat` when set, otherwise the private chat of the first allowed
@@ -115,6 +123,7 @@ export {
   isEnabled,
   allowedUsersOf,
   allowedChatsOf,
+  chatDefaultModelOf,
   controlChatOf,
   userAllowed,
   chatAllowed,

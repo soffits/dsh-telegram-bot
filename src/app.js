@@ -255,6 +255,7 @@ export function apply(ctx, config) {
         turnSource: undefined,
         awaitingTurn: false,
         pendingPrompts: [],
+        mediaQueue: Promise.resolve(),
         turnEpoch: 0,
         activeTurn: undefined,
         pendingTurn: undefined,
@@ -2634,10 +2635,16 @@ export function apply(ctx, config) {
         await sendAnswer(chat.chatId, chunk, bridgeAbort.signal, chat.threadId)
       }
     }
-    // Local images in the reply show inline in the Web UI only; upload them.
+    // Local images in the reply show inline in the Web UI only; upload them
+    // independently so the next queued prompt does not wait for media.
     const images = localImagePaths(text)
     if (images.length > 0) {
-      await forwardFiles(chat, images, { sessionId: chat.sessionId, turn, label: 'reply image', quiet: true })
+      enqueueMediaFiles(chat, images, {
+        sessionId: chat.sessionId,
+        turn,
+        label: 'reply image',
+        quiet: true,
+      })
     }
     if (deferred?.ended === true) finalizeSafely(chat)
     // A turn that started meanwhile keeps the queue; its own end runs it.
@@ -2821,12 +2828,13 @@ export function apply(ctx, config) {
         .map((file) => file?.path)
         .filter((path) => typeof path === 'string' && path.length > 0)
       if (paths.length === 0) return
-      const options = { sessionId: session.id, turn: event.data?.turn, label: 'present' }
-      // Queue behind the topic's other output so messages keep their order.
-      chat.answerEdit = (chat.answerEdit ?? Promise.resolve())
-        .catch(() => {})
-        .then(() => forwardFiles(chat, paths, options))
-        .catch((error) => reportError('forward-file', error))
+      // Media is queued behind the text edits already scheduled at this point,
+      // but later text no longer waits for the upload.
+      enqueueMediaFiles(chat, paths, {
+        sessionId: session.id,
+        turn: event.data?.turn,
+        label: 'present',
+      }, chat.answerEdit)
       return
     }
     if (!follow) return
@@ -4029,6 +4037,33 @@ export function apply(ctx, config) {
   }
 
   /**
+   * Register media work on the topic's serial media queue. The optional text
+   * barrier is captured when the work is registered, so later text edits do not
+   * wait for the upload.
+   * @param chat - topic state.
+   * @param paths - absolute paths.
+   * @param options - `{ sessionId, turn, label, quiet }` captured for the task.
+   * @param barrier - preceding text work, if any.
+   */
+  function enqueueMediaFiles(chat, paths, options, barrier) {
+    const snapshot = {
+      sessionId: options.sessionId,
+      turn: options.turn,
+      label: options.label,
+      quiet: options.quiet === true,
+      paths: [...paths],
+    }
+    const beforeMedia = barrier ?? Promise.resolve()
+    chat.mediaQueue = (chat.mediaQueue ?? Promise.resolve())
+      .catch(() => {})
+      .then(async () => {
+        await beforeMedia.catch(() => {})
+        await forwardFiles(chat, snapshot.paths, snapshot)
+      })
+      .catch((error) => reportError('forward-file', error))
+  }
+
+  /**
    * Remember that a file went to a topic in one turn, so the same file is
    * not uploaded twice in that turn (present, telegram_send and reply images
    * may all name it).
@@ -4039,9 +4074,19 @@ export function apply(ctx, config) {
    */
   function claimTurnFile(chat, turn, path) {
     if (typeof turn !== 'number') return true
-    if (chat.turnFiles?.turn !== turn) chat.turnFiles = { turn, paths: new Set() }
-    if (chat.turnFiles.paths.has(path)) return false
-    chat.turnFiles.paths.add(path)
+    chat.turnFilesByTurn ??= new Map()
+    let paths = chat.turnFilesByTurn.get(turn)
+    if (paths === undefined) {
+      paths = new Set()
+      chat.turnFilesByTurn.set(turn, paths)
+      // Keep enough recent turns for media tasks that finish after a later
+      // turn has started, without retaining an unbounded path history.
+      while (chat.turnFilesByTurn.size > 32) {
+        chat.turnFilesByTurn.delete(chat.turnFilesByTurn.keys().next().value)
+      }
+    }
+    if (paths.has(path)) return false
+    paths.add(path)
     return true
   }
 
@@ -4051,7 +4096,8 @@ export function apply(ctx, config) {
    * @param turn - DSH turn number; without one nothing is remembered.
    */
   function markTurnSent(chat, turn) {
-    if (typeof turn === 'number') chat.sentInTurn = turn
+    if (typeof turn !== 'number') return
+    if (typeof chat.sentInTurn !== 'number' || turn >= chat.sentInTurn) chat.sentInTurn = turn
   }
 
   /**

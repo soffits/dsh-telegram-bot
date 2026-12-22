@@ -1572,6 +1572,22 @@ test('"typing…" is not sent during flood control', async () => {
   }
 })
 
+test('a queued send that hits a long flood control stays queued and goes out when it ends', async () => {
+  const run = await start()
+  try {
+    await runningTelegramTurn(run)
+    run.telegram.floods.set('sendMessage', [1000])
+    const id = await enqueue({ to: '7001', text: 'report after the block' }, OUTBOX_DIR)
+    const early = await waitForResult(id, 2000, OUTBOX_DIR)
+    assert.equal(early, undefined, JSON.stringify(early))
+    const result = await waitForResult(id, 15_000, OUTBOX_DIR)
+    assert.equal(result?.ok, true, JSON.stringify(result))
+    assert.deepEqual(run.telegram.calls.filter((call) => JSON.stringify(call.body).includes('report after the block')).map((call) => [call.method, call.flooded === true]), [['sendMessage', true], ['sendMessage', false]])
+  } finally {
+    run.stop()
+  }
+})
+
 test('the tool-call line is cut by what it shows, so its HTML stays whole', async () => {
   const run = await start({ showToolCalls: true })
   try {

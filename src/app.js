@@ -92,6 +92,7 @@ import { spokenMediaOf } from './voice.js'
 import { createStickerLibrary, describeSticker, STICKER_PREVIEW_DIR } from './stickers.js'
 import { composePrompt, describeForward, DOWNLOAD_LIMIT_BYTES, downloadableFile, isForwarded, messageBody, repliedMessage, replyReference } from './message-context.js'
 import { createSentLog } from './sent-log.js'
+import { createPacer } from './pace.js'
 import { createExtensions, describeCommand, EXTENSION_PREFIX } from './extensions.js'
 import { ACTION_PREFIX, actionKeyboard, checkActions, createActionStore, outcomeKeyboard, parseActionData, pressEvent } from './actions.js'
 import { catalogKey, modelByKey, pageOf, providerByKey } from './models.js'
@@ -141,7 +142,6 @@ export function apply(ctx, config) {
   /** Per-chat live bridge state. */
   const chats = new Map()
   /** Per-chat token buckets for outbound Bot API traffic. */
-  const outboundStates = new Map()
   /** Agent API calls use this lifetime; the bot polling lifetime is separate. */
   const bridgeAbort = new AbortController()
   /** True once state.json has been read; Host event listeners need a synchronous lookup. */
@@ -672,43 +672,11 @@ export function apply(ctx, config) {
     return ambient !== undefined && ambient.length > 0 ? ambient : undefined
   }
 
-  /**
-   * Per-chat adaptive token bucket. Four quick writes are allowed as a burst;
-   * sustained traffic is paced, and a 429 tightens the bucket further.
-   * @param chatId - target chat.
-   * @param signal - request lifetime.
-   */
-  async function paceOutbound(chatId, signal) {
-    const key = String(chatId)
-    let state = outboundStates.get(key)
-    if (state === undefined) {
-      state = { tokens: 10, capacity: 10, intervalMs: 50, minDelayMs: 20, updatedAt: Date.now(), tail: Promise.resolve(), successes: 0 }
-      outboundStates.set(key, state)
-    }
-    const previous = state.tail
-    let release
-    state.tail = new Promise((resolve) => { release = resolve })
-    await previous
-    try {
-      const now = Date.now()
-      state.tokens = Math.min(state.capacity, state.tokens + (now - state.updatedAt) / state.intervalMs)
-      state.updatedAt = now
-      let wait = state.minDelayMs
-      if (state.tokens < 1) {
-        wait = Math.max(state.minDelayMs, Math.ceil((1 - state.tokens) * state.intervalMs))
-        state.tokens = 0
-      } else {
-        state.tokens -= 1
-      }
-      await sleep(wait, signal)
-      state.updatedAt = Date.now()
-    } finally {
-      release()
-    }
-  }
+  const pacer = createPacer({ sleep })
 
   /**
-   * Tighten one chat's bucket after Telegram asks us to slow down.
+   * Tighten one chat's pace after Telegram asks us to slow down, and record
+   * what had been called there, so the cause of a flood control can be read.
    * @param chatId - target chat.
    * @param retryAfter - Telegram retry_after seconds, when present.
    */
@@ -717,30 +685,10 @@ export function apply(ctx, config) {
     if (Number.isFinite(retryAfter)) {
       floodUntil.set(key, Math.max(floodUntil.get(key) ?? 0, Date.now() + Math.max(1, retryAfter) * FLOOD_SECOND_MS))
     }
-    const state = outboundStates.get(key)
-    if (state === undefined) return
-    state.tokens = 0
-    state.updatedAt = Date.now()
-    state.intervalMs = Math.min(5000, Math.max(20, Math.ceil((retryAfter ?? 1) * 1000)))
-    state.capacity = Math.min(state.capacity, 2)
-    state.successes = 0
-    void publishStatus({ lastRateLimit: { chatId, retryAfter: retryAfter ?? 1, at: Date.now() } })
-  }
-
-  /**
-   * Recover a chat's bucket after successful calls. A single 429 must slow the
-   * topic down temporarily, not leave every later edit at retry_after spacing.
-   * @param chatId - chat that answered successfully.
-   */
-  function noteOutboundSuccess(chatId) {
-    const state = outboundStates.get(String(chatId))
-    if (state === undefined) return
-    if (state.intervalMs <= 50 && state.capacity >= 10) return
-    state.successes = (state.successes ?? 0) + 1
-    if (state.successes < 2) return
-    state.successes = 0
-    state.intervalMs = Math.max(50, Math.floor(state.intervalMs / 2))
-    state.capacity = Math.min(10, state.capacity + 2)
+    pacer.slow(chatId, retryAfter)
+    const calls = pacer.recent(chatId)
+    if (Number.isFinite(retryAfter)) warn(`flood control: retry after ${retryAfter} s; calls to this chat in the last 10 min: ${JSON.stringify(calls)}`)
+    void publishStatus({ lastRateLimit: { chatId, retryAfter: retryAfter ?? 1, at: Date.now(), calls } })
   }
 
   /** One second of a Telegram retry_after; tests shrink it. */
@@ -775,6 +723,7 @@ export function apply(ctx, config) {
     if (remaining > floodPatienceMs(method)) {
       const error = new Error(`Too Many Requests: the chat is under flood control for ${Math.ceil(remaining / FLOOD_SECOND_MS)} s more`)
       error.telegram = true
+      error.retryAt = Date.now() + remaining
       throw error
     }
     await sleep(remaining, signal)
@@ -825,7 +774,8 @@ export function apply(ctx, config) {
     const token = await resolveToken()
     if (token === undefined) throw new Error('TELEGRAM_BOT_TOKEN is not configured')
     if (process.env.NODE_ENV !== 'test' && payload !== null && typeof payload === 'object' && payload.chat_id !== undefined && method !== 'getUpdates') {
-      await paceOutbound(payload.chat_id, signal)
+      if (method === 'sendChatAction' && !pacer.hasRoom(payload.chat_id)) return true
+      await pacer.pace(payload.chat_id, method, signal)
     }
     // `encoded` carries a prepared body (a file upload); `payload` then only
     // names the chat for pacing.
@@ -849,7 +799,7 @@ export function apply(ctx, config) {
         const result = await requestOnce(target, token, method, body, signal, timeoutMs, contentType)
         noteSent(method, payload, result)
         if (method !== 'getUpdates' && payload !== null && typeof payload === 'object' && payload.chat_id !== undefined) {
-          noteOutboundSuccess(payload.chat_id)
+          pacer.succeeded(payload.chat_id)
         }
         return result
       } catch (error) {
@@ -900,6 +850,7 @@ export function apply(ctx, config) {
               attempt -= 1
               continue
             }
+            error.retryAt = Date.now() + waitMs
           }
           throw error
         }
@@ -2263,6 +2214,11 @@ export function apply(ctx, config) {
     // was split by a message sent into it has none below that message; their
     // first flush sends the answer message.
     if (chat.messageId === null && chat.turnSource !== 'mirror' && !answerSplit(chat)) return
+    // Edits don't queue up behind a slow one: the next shows the newest text.
+    if (chat.answerFlushing) {
+      scheduleFlush(chat)
+      return
+    }
     const raw = renderChat(chat)
     if (raw.length === 0) return
     const next = toTelegramMarkdown(raw)
@@ -2291,8 +2247,10 @@ export function apply(ctx, config) {
    * Tests use a short period, as they skip outbound pacing.
    */
   const TYPING_REFRESH_MS = process.env.NODE_ENV === 'test' ? 100 : 4000
-  /** Minimum gap between streaming edits of one answer message. */
-  const STREAM_EDIT_MS = 200
+  /** Minimum gaps between edits of one live message: answer, reasoning, tool list. */
+  const STREAM_EDIT_MS = process.env.NODE_ENV === 'test' ? 200 : 1500
+  const THINKING_EDIT_MS = process.env.NODE_ENV === 'test' ? 650 : 1500
+  const TOOL_EDIT_MS = process.env.NODE_ENV === 'test' ? 250 : 1000
 
   /**
    * Show "typing…" in the topic while its turn runs. Each topic has its own
@@ -2479,7 +2437,7 @@ export function apply(ctx, config) {
     chat.thinkingTimer = setTimeout(() => {
       chat.thinkingTimer = null
       fireAndForget('thinking-flush', () => flushThinking(chat))
-    }, 650)
+    }, THINKING_EDIT_MS)
   }
 
   /** Coalesce bursts of completed tool calls into one display edit. */
@@ -2488,7 +2446,7 @@ export function apply(ctx, config) {
     chat.toolTimer = setTimeout(() => {
       chat.toolTimer = null
       fireAndForget('tool-flush', () => flushTool(chat))
-    }, 250)
+    }, TOOL_EDIT_MS)
   }
 
   /**

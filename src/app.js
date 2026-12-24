@@ -2728,14 +2728,17 @@ export function apply(ctx, config) {
     } else if (chat.mirroredQueued?.delete(message?.id)) {
       return
     }
+    const showBriefs = readLive(config.mirrorAgentPrompts, false) === true
     let label
     if (source?.kind === 'user') {
       if (queued ? telegramMessageIds.has(message.id) : telegramMessageIds.delete(message.id)) return
       if (typeof source.rpcId === 'string' && source.rpcId.startsWith('telegram')) return
       // An agent's brief is written for a model, not for the people in the chat.
-      if (senderSession(source.principal) !== undefined && readLive(config.mirrorAgentPrompts, false) !== true) return
+      if (senderSession(source.principal) !== undefined && !showBriefs) return
       label = mirrorLabel(source.principal)
     } else if (source?.kind === 'schedule') {
+      // A job's prompt is a brief too; the chat gets the turn's reply.
+      if (!showBriefs) return
       label = tr('⏰ Scheduled task', '⏰ Задача по расписанию', '⏰ 定时任务')
     } else if (source?.kind === 'goal') {
       // Goals started from a topic show through their own panel and round

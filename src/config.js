@@ -79,8 +79,9 @@ export const Config = z.object({
    */
   mirrorTurns: z.boolean().default(true).volatile(),
   /**
-   * Also show the prompts other agent sessions send this session (`open_session`,
-   * `prompt_session`): briefs written for a model, off by default. Needs
+   * Also show the prompts written for a model: those of scheduled tasks and
+   * those other agent sessions send this session (`open_session`,
+   * `prompt_session`). Off by default; the replies are shown either way. Needs
    * `mirrorTurns`.
    */
   mirrorAgentPrompts: z.boolean().default(false).volatile(),

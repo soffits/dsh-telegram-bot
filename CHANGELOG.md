@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.1
+
+- The prompt of a scheduled task is no longer posted into the topic: it is a brief written for the model, so people see only the reply. Turn on `mirrorAgentPrompts` to show it again.
+
 ## 0.25.0
 
 - Every send into a topic (`telegram_send`, `dsh-telegram-send`, `telegramTopics.send`, presented files and reply images) now has a receipt written before it leaves and closed after it: confirmed, failed, partial or uncertain.

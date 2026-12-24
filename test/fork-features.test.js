@@ -293,8 +293,26 @@ test('a message to a topic whose session was archived brings the session back fi
   }
 })
 
-test('scheduled turns are labelled, and mirroring can be turned off', async () => {
+test('a scheduled task shows its reply in the topic, not its prompt', async () => {
   const run = await start()
+  try {
+    run.telegram.push({ message_thread_id: 1, text: 'hello' })
+    await wait(200)
+    const agent = run.host.live.get('session-1')
+    const before = run.telegram.calls.length
+    const prompt = { id: 's-1', role: 'user', content: [{ type: 'text', text: 'daily check brief' }], source: { kind: 'schedule' } }
+    agent.emit('session/event', { id: 'session-1' }, { type: 'agent/inbox/spliced', data: { inserted: [prompt] } })
+    await playExternalTurn(agent, 3, prompt, 'all good')
+    const shown = texts(run.telegram.calls.slice(before), 7001)
+    assert.ok(!shown.some((text) => text.includes('daily check brief') || text.includes('Scheduled task')), shown.join('\n---\n'))
+    assert.ok(shown.some((text) => text.includes('all good')), shown.join('\n---\n'))
+  } finally {
+    run.stop()
+  }
+})
+
+test('scheduled prompts are labelled with mirrorAgentPrompts, and mirroring can be turned off', async () => {
+  const run = await start({ mirrorAgentPrompts: true })
   try {
     run.telegram.push({ message_thread_id: 1, text: 'hello' })
     await wait(200)

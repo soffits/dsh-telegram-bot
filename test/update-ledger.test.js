@@ -17,34 +17,75 @@ test('update ledger persists offsets and never handles the same update twice', a
   await admission.accept({ update_id: 10 })
   await admission.accept({ update_id: 9 })
   await admission.accept({ update_id: 11 })
+  await admission.idle()
   assert.deepEqual(handled, [10, 11])
   assert.equal(state.updateOffset, 12)
   assert.equal(state.updateLedger['10'], 'done')
   assert.ok(writes >= 2)
 })
 
-test('pending update becomes uncertain and is not replayed', async () => {
+test('a slow lane does not hold up another, and each lane keeps its order', async () => {
   const state = { updateLedger: {}, updateOffset: 0 }
   const handled = []
+  let release
+  const held = new Promise((resolve) => { release = resolve })
+  const admission = createUpdateAdmission({
+    getState: () => state,
+    persist: async () => {},
+    laneOf: (update) => update.lane,
+    handle: async (update) => {
+      if (update.update_id === 1) await held
+      handled.push(update.update_id)
+    },
+  })
+  await admission.accept({ update_id: 1, lane: 'a' })
+  await admission.accept({ update_id: 2, lane: 'a' })
+  await admission.accept({ update_id: 3, lane: 'b' })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(handled, [3])
+  assert.equal(state.updateOffset, 4)
+  release()
+  await admission.idle()
+  assert.deepEqual(handled, [3, 1, 2])
+})
+
+test('a restart replays what had no side effects yet and never what had', async () => {
+  const state = { updateLedger: {}, updateOffset: 0 }
+  const stopping = new AbortController()
   const first = createUpdateAdmission({
     getState: () => state,
     persist: async () => {},
-    handle: async (update) => { handled.push(update.update_id); throw new Error('boom') },
+    laneOf: (update) => update.lane,
+    handle: async (update, signal, commit) => {
+      if (update.lane === 'acting') await commit()
+      await new Promise((resolve) => signal.addEventListener('abort', resolve))
+      if (update.lane === 'loading') await commit()
+    },
   })
-  await assert.rejects(first.accept({ update_id: 20 }), /boom/)
-  assert.equal(state.updateLedger['20'], 'pending')
+  await first.accept({ update_id: 20, lane: 'acting' }, stopping.signal)
+  await first.accept({ update_id: 21, lane: 'loading' }, stopping.signal)
+  await first.accept({ update_id: 22, lane: 'loading' }, stopping.signal)
+  await new Promise((resolve) => setImmediate(resolve))
+  const crashed = structuredClone(state)
+  stopping.abort()
+  await first.idle()
+  assert.equal(state.updateLedger['21'].update_id, 21)
+  assert.equal(state.updateLedger['22'].update_id, 22)
 
+  const handled = []
   const errors = []
   const second = createUpdateAdmission({
-    getState: () => state,
+    getState: () => crashed,
     persist: async () => {},
     handle: async (update) => { handled.push(update.update_id) },
-    onError: async (error, update) => { errors.push([error.message, update.update_id]) },
+    onError: (error, update) => { errors.push(update.update_id) },
   })
+  await second.recover()
   await second.accept({ update_id: 20 })
-  assert.deepEqual(handled, [20])
-  assert.equal(state.updateLedger['20'], 'uncertain')
-  assert.equal(errors.length, 1)
+  await second.idle()
+  assert.deepEqual(handled, [21, 22])
+  assert.deepEqual(errors, [20])
+  assert.equal(crashed.updateLedger['20'], 'uncertain')
 })
 
 test('native prompt admission uses a stable request id and queue mode', async () => {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.2
+
+- A large or slow incoming file no longer holds up other chats and topics: each topic handles its messages in order, on its own.
+- A message still downloading or transcribing when the bot stops is handled on the next start instead of being dropped.
+
 ## 0.25.1
 
 - The prompt of a scheduled task is no longer posted into the topic: it is a brief written for the model, so people see only the reply. Turn on `mirrorAgentPrompts` to show it again.

@@ -188,3 +188,32 @@ test('a new session in a topic starts its own turn records', async () => {
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('a slow download in one topic does not hold up another topic', async () => {
+  const held = []
+  const run = await start({}, {}, ({ telegram }) => {
+    const fake = telegram.fake
+    telegram.fake = (options, callback) => {
+      const request = fake(options, callback)
+      if (!String(options.path).startsWith('/file/')) return request
+      const end = request.end
+      request.end = (value = '') => held.push(() => end.call(request, value))
+      return request
+    }
+  })
+  try {
+    await openTopic(run)
+    const before = run.telegram.calls.length
+    run.telegram.push({ message_thread_id: 7001, document: { file_id: 'big', file_unique_id: 'U-BIG', file_name: 'big.bin' } })
+    await until(() => held.length === 1)
+    run.telegram.push({ message_thread_id: 8001, text: '/ping' })
+    await until(() => run.telegram.calls.slice(before).some((call) => call.body?.text === 'pong'))
+    const state = await run.readState()
+    assert.equal(Object.values(state.updateLedger).filter((entry) => entry.message?.document !== undefined).length, 1)
+    for (const release of held.splice(0)) release()
+    await wait(100)
+    assert.ok(Object.values((await run.readState()).updateLedger).every((entry) => entry === 'done'))
+  } finally {
+    run.stop()
+  }
+})

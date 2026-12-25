@@ -1,58 +1,94 @@
-import { messageOf } from './utils.js'
-
 /**
- * Serialize one Telegram update stream and persist its cursor before side effects.
- * A pending entry left by a crash is marked uncertain and never replayed.
+ * Accept Telegram updates into a durable inbox and handle them in lanes: one
+ * lane in order, lanes side by side. An accepted update is kept whole until
+ * `commit` says its side effects start, so a restart before that runs it
+ * again; after that it is never replayed.
  */
-export function createUpdateAdmission({ getState, persist, handle, onError = () => {} }) {
-  let tail = Promise.resolve()
+export function createUpdateAdmission({ getState, persist, handle, laneOf = () => '', onError = () => {} }) {
+  const lanes = new Map()
 
-  async function process(update, signal) {
-    if (!Number.isSafeInteger(update?.update_id)) return
-    const state = getState()
-    state.updateLedger ??= {}
-    state.updateOffset ??= 0
-    const key = String(update.update_id)
-    const previous = state.updateLedger[key]
-    if (previous !== undefined) {
-      if (previous === 'pending') {
-        state.updateLedger[key] = 'uncertain'
-        state.updateOffset = Math.max(state.updateOffset, update.update_id + 1)
-        await persist()
-        try {
-          await onError(new Error(`Update ${update.update_id} has an uncertain outcome; refusing to replay`), update, signal)
-        } catch {
-          // Error reporting must never replay the update.
-        }
-      }
-      return
-    }
-    if (update.update_id < state.updateOffset) return
-    state.updateLedger[key] = 'pending'
-    await persist()
+  const ledger = () => (getState().updateLedger ??= {})
+
+  async function report(error, update) {
     try {
-      await handle(update, signal)
-      state.updateLedger[key] = 'done'
-      state.updateOffset = Math.max(state.updateOffset, update.update_id + 1)
-      const keys = Object.keys(state.updateLedger).sort((a, b) => Number(b) - Number(a))
-      for (const old of keys.slice(256)) delete state.updateLedger[old]
-      await persist()
-    } catch (error) {
-      // Keep `pending`: after restart it becomes `uncertain`, not replayed.
-      throw error
+      await onError(error, update)
+    } catch {
+      // Error reporting must never replay the update.
     }
+  }
+
+  async function settle(key, outcome) {
+    const entries = ledger()
+    entries[key] = outcome
+    const settled = Object.keys(entries)
+      .filter((id) => entries[id] === 'done' || entries[id] === 'uncertain')
+      .sort((a, b) => Number(b) - Number(a))
+    for (const old of settled.slice(256)) delete entries[old]
+    await persist()
+  }
+
+  async function run(update, signal) {
+    if (signal?.aborted) return
+    const key = String(update.update_id)
+    let committed = false
+    const commit = async () => {
+      signal?.throwIfAborted()
+      if (committed) return
+      committed = true
+      ledger()[key] = 'pending'
+      await persist()
+    }
+    let failure
+    try {
+      await handle(update, signal, commit)
+    } catch (error) {
+      failure = error
+    }
+    if (!committed && signal?.aborted) return
+    await settle(key, failure === undefined ? 'done' : 'uncertain')
+    if (failure !== undefined) await report(failure, update)
+  }
+
+  function enqueue(update, signal) {
+    const lane = laneOf(update)
+    const tail = (lanes.get(lane) ?? Promise.resolve())
+      .then(() => run(update, signal))
+      .catch((error) => report(error, update))
+      .then(() => {
+        if (lanes.get(lane) === tail) lanes.delete(lane)
+      })
+    lanes.set(lane, tail)
   }
 
   return {
-    accept(update, signal) {
-      const result = tail.then(() => process(update, signal))
-      tail = result.catch(() => {})
-      return result
+    async recover(signal) {
+      const entries = ledger()
+      for (const key of Object.keys(entries).sort((a, b) => Number(a) - Number(b))) {
+        const entry = entries[key]
+        if (entry === 'done' || entry === 'uncertain') continue
+        const state = getState()
+        state.updateOffset = Math.max(state.updateOffset ?? 0, Number(key) + 1)
+        if (entry === 'pending') {
+          await settle(key, 'uncertain')
+          await report(new Error(`Update ${key} has an uncertain outcome; refusing to replay`), { update_id: Number(key) })
+        } else {
+          enqueue(entry, signal)
+        }
+      }
     },
-    idle() {
-      return tail.then(() => undefined)
+    async accept(update, signal) {
+      if (!Number.isSafeInteger(update?.update_id)) return
+      const state = getState()
+      state.updateOffset ??= 0
+      const key = String(update.update_id)
+      if (ledger()[key] !== undefined || update.update_id < state.updateOffset) return
+      ledger()[key] = update
+      state.updateOffset = update.update_id + 1
+      await persist()
+      enqueue(update, signal)
+    },
+    async idle() {
+      while (lanes.size > 0) await Promise.all(lanes.values())
     },
   }
 }
-
-export { messageOf }

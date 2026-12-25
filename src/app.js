@@ -5467,7 +5467,7 @@ export function apply(ctx, config) {
    * @param type - Telegram update key, for diagnostics.
    * @returns resolves after the reply attempt.
    */
-  async function handleMessage(message, signal, type = 'message') {
+  async function handleMessage(message, signal, type = 'message', commit = async () => {}) {
     const text = message.text
     const from = message.from
     const chat = message.chat
@@ -5556,7 +5556,7 @@ export function apply(ctx, config) {
       for (const [fileId, data] of seen.files) extensionFiles.set(fileId, { data, expires: Date.now() + 15 * 60_000 })
       for (const [fileId, file] of extensionFiles) if (file.expires < Date.now()) extensionFiles.delete(fileId)
       extended.set(seen.message, seen.marker)
-      if (seen.message !== message) return handleMessage(seen.message, signal, type)
+      if (seen.message !== message) return handleMessage(seen.message, signal, type, commit)
     }
 
     const chatState = await chatFor(chat.id, threadId)
@@ -5571,9 +5571,11 @@ export function apply(ctx, config) {
       }
       try {
         const prompt = await promptFrom(message, signal, chatState.sessionId)
+        await commit()
         if (forwarded) batchForward(chatState, chat.id, threadId, prompt, signal)
         else await dispatchPrompt(chatState, chat.id, threadId, prompt, signal)
       } catch (error) {
+        if (signal.aborted) return
         await send(chat.id, `❌ ${escapeHtml(messageOf(error))}`, signal, threadId)
       }
       return
@@ -5586,6 +5588,8 @@ export function apply(ctx, config) {
       lastInSession: inSession,
       lastThreadId: threadId ?? null,
     })
+
+    if (command?.startsWith('/')) await commit()
 
     const topicKey = `${chat.id}:${threadId}`
     const freshTopic = !isAllThread(threadId) && !inSession && chatState.bindPickerShown !== true
@@ -6198,7 +6202,9 @@ export function apply(ctx, config) {
     }
 
     // Ordinary text becomes a prompt, with what it replies to or quotes.
-    await dispatchPrompt(chatState, chat.id, threadId, await promptFrom(message, signal, chatState.sessionId), signal)
+    const prompt = await promptFrom(message, signal, chatState.sessionId)
+    await commit()
+    await dispatchPrompt(chatState, chat.id, threadId, prompt, signal)
   }
 
   /**
@@ -6700,17 +6706,29 @@ export function apply(ctx, config) {
    * @param tokenLifetime - this runtime's lifetime.
    * @returns resolves when polling stops.
    */
-  /** Dispatch one committed Telegram update without owning its cursor. */
-  async function dispatchUpdate(update, signal) {
+  /** The message an update carries, or the one a button press belongs to. */
+  function updateMessage(update) {
+    return update.callback_query?.message ?? update.message ?? update.business_message ?? update.channel_post ?? update.edited_message
+  }
+
+  /** Updates of one topic are handled in order; topics do not wait for each other. */
+  function updateLane(update) {
+    const message = updateMessage(update)
+    return `${message?.chat?.id}:${message?.message_thread_id ?? inferredTopicId(message) ?? 0}`
+  }
+
+  /** Dispatch one accepted Telegram update without owning its cursor. */
+  async function dispatchUpdate(update, signal, commit) {
     const type = Object.keys(update).find((key) => key !== 'update_id') ?? 'unknown'
     await publishStatus({ lastUpdateKeys: Object.keys(update), lastUpdateType: type })
     if (update.callback_query !== undefined) {
+      await commit()
       await handleCallback(update.callback_query, signal)
       return
     }
-    const message = update.message ?? update.business_message ?? update.channel_post ?? update.edited_message
+    const message = updateMessage(update)
     if (message !== undefined) {
-      await handleMessage(message, signal, type)
+      await handleMessage(message, signal, type, commit)
       return
     }
     await publishStatus({ lastUpdateAt: Date.now() })
@@ -6722,8 +6740,9 @@ export function apply(ctx, config) {
       getState: () => state,
       persist: persistState,
       handle: dispatchUpdate,
-      onError: async (error, update) => {
-        await publishStatus({ state: 'error', detail: messageOf(error), lastUpdateKeys: Object.keys(update) })
+      laneOf: updateLane,
+      onError: (error) => {
+        if (!tokenLifetime.signal.aborted) reportError('update-handler', error)
       },
     })
     let healthy = false
@@ -6766,6 +6785,7 @@ export function apply(ctx, config) {
     }
     if (!connected || tokenLifetime.signal.aborted) return
 
+    await admission.recover(tokenLifetime.signal)
     while (!tokenLifetime.signal.aborted) {
       let updates
       try {
@@ -6795,14 +6815,9 @@ export function apply(ctx, config) {
       }
       await publishStatus({ lastPollAt: Date.now() })
       if (!Array.isArray(updates)) continue
-      for (const update of updates) {
-        try {
-          await admission.accept(update, tokenLifetime.signal)
-        } catch (error) {
-          if (!tokenLifetime.signal.aborted) reportError('update-handler', error)
-        }
-      }
+      for (const update of updates) await admission.accept(update, tokenLifetime.signal)
     }
+    await admission.idle()
   }
 
   /** Retry startup after the credential store becomes ready. */

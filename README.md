@@ -137,6 +137,8 @@ config:
 
 `provider` and `model` are the ids in the model picker and both are required; without `reasoningEffort` the model's own default effort applies. Sessions that already exist keep their model, and a model picked in a topic still wins there, `/new` included. If the model is not offered (or refuses the effort), the session starts on the DSH default and the log says why.
 
+With [dsh-fallback-models](https://github.com/soffits/dsh-fallback-models) 0.7.0 or later, a chat running on its own default falls back to the next model like one on the DSH default. A model picked in the topic keeps the chat on that model.
+
 ### Language
 
 - **Bot language** (Settings → Telegram, `language` in the config) picks the language of every Telegram message, button and the command menu: `en`, `ru` or `zh`. It belongs to the profile, so it applies to the whole bot.

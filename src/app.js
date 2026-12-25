@@ -7137,6 +7137,13 @@ export function apply(ctx, config) {
   }, { global: true })
   ctx.effect(() => () => agentBoards.dispose(), 'dsh-telegram-bot: subagent status')
 
+  // A chat's configured model is its default, not a pick: dsh-fallback-models asks before it falls back.
+  ctx.on('fallback-models/default-model', (session) => {
+    const chat = chatForSession(String(session.id))
+    if (chat === undefined || state.pickedModels?.[`${chat.chatId}:${chat.threadId}`] !== undefined) return undefined
+    return chatDefaultModelOf(config, chat.chatId)
+  }, { global: true })
+
   // Record each Telegram sender on the prompt the session controller built for it.
   ctx.on('agent/pre-step', (payload, next) => principals.preStep(payload, next), { global: true })
   // Host-wide feeds: every session's events, whichever client started the

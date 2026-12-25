@@ -194,6 +194,13 @@ export function makeHost() {
     logger: { info(message) { logs.push(`I ${message}`) }, warn(message) { logs.push(`W ${message}`) } },
     get: (name) => services[name] ?? provided[name],
     on(name, fn) { hostEvents.on(name, fn); return () => hostEvents.off(name, fn) },
+    bail(name, ...args) {
+      for (const listener of hostEvents.listeners(name)) {
+        const answer = listener(...args)
+        if (answer !== undefined && answer !== null) return answer
+      }
+      return undefined
+    },
     effect(fn) { cleanups.push(fn()) },
   }
   return { ctx, services, goals, live, created, logs, makeAgent, sessionRecords, titleSnapshots, provided, tools, defaults, modelSelections, cleanup: () => { for (const fn of cleanups) fn?.() } }

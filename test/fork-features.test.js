@@ -2016,6 +2016,24 @@ test('a chat with its own default model starts new sessions on it, and /new keep
   }
 })
 
+test('a chat default is declared to other plugins until a model is picked in the topic', async () => {
+  const run = await start({ chatDefaultModels: { 100: SONNET_LOW } })
+  const declared = async () => run.host.ctx.bail('fallback-models/default-model', run.host.live.get((await run.readState()).threads['100:7001']))
+  try {
+    run.telegram.push({ message_thread_id: 1, text: 'hello' })
+    await wait(200)
+    assert.deepEqual(await declared(), SONNET_LOW)
+    assert.equal(run.host.ctx.bail('fallback-models/default-model', { id: 'not-a-topic-session' }), undefined)
+    run.telegram.push({ message_thread_id: 7001, text: '/menu' })
+    await wait(150)
+    run.telegram.pushCallback(7001, 'e:high', panelOf(run.telegram.calls).messageId)
+    await wait(200)
+    assert.equal(await declared(), undefined, 'a picked model is not a default')
+  } finally {
+    run.stop()
+  }
+})
+
 test('a chat without its own default model follows the deployment default', async () => {
   const run = await start({ chatDefaultModels: { '-500': SONNET_LOW } })
   try {

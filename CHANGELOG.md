@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.3
+
+- Chats with their own default model (`chatDefaultModels`) can fall back to another model with dsh-fallback-models 0.7.0 or later, unless a model was picked in the topic.
+
 ## 0.25.2
 
 - A large or slow incoming file no longer holds up other chats and topics: each topic handles its messages in order, on its own.

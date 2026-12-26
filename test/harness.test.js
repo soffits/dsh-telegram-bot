@@ -33,7 +33,7 @@ function makeContext(agent) {
   const logs = []
   const services = {
     credentials: { resolve: async () => ({ value: 'TEST_TOKEN' }) },
-    agents: { get: () => undefined, create: async () => ({ agent }), resume: async () => ({ agent }) },
+    agents: { get: () => undefined, list: () => [], create: async () => ({ agent }), resume: async () => ({ agent }) },
     sessionController: {
       create: async () => ({ sessionId: agent.session.id }),
       resolveAgent: async () => ({ agent }),

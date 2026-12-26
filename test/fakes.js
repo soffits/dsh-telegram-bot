@@ -137,6 +137,7 @@ export function makeHost() {
     agentDefaultModel: defaults,
     agents: {
       get: (id) => live.get(id),
+      list: () => [...live.values()],
       create: async ({ sessionId, meta, agentOptions }) => ({ agent: makeAgent(sessionId, meta?.cwd, agentOptions) }),
       resume: async ({ resumeSessionId, agentOptions }) => ({ agent: live.get(resumeSessionId) ?? makeAgent(resumeSessionId, undefined, agentOptions) }),
     },

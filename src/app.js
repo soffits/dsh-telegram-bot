@@ -26,6 +26,8 @@ import {
   claimSession,
   controllerOf,
   createAgentBoards,
+  runningSubagents,
+  subagentProgress,
   createModelCatalog,
   createPrincipalTagger,
   createSession,
@@ -134,13 +136,14 @@ export function apply(ctx, config) {
   /** Invalidates a start that was overtaken by stop/restart. */
   let startEpoch = 0
   /** Durable chat → session mapping. */
-  let state = { version: 2, sessions: {}, threads: {}, updateLedger: {}, updateOffset: 0, topicNames: {}, directChats: {}, directTopics: {}, goalPanels: {}, pickedModels: {} }
+  let state = { version: 2, sessions: {}, threads: {}, updateLedger: {}, updateOffset: 0, topicNames: {}, directChats: {}, directTopics: {}, goalPanels: {}, pickedModels: {}, agentCards: {} }
   /** Serializes state-file writes. */
   let stateWrite = Promise.resolve()
   /** Diagnostic counter for topic creation attempts. */
   let createTopicSeq = 0
   /** Per-chat live bridge state. */
   const chats = new Map()
+  let agentCardsRestored = false
   /** Per-chat token buckets for outbound Bot API traffic. */
   /** Agent API calls use this lifetime; the bot polling lifetime is separate. */
   const bridgeAbort = new AbortController()
@@ -2654,6 +2657,21 @@ export function apply(ctx, config) {
     // Keep the chain: a mirrored prompt may already be queued on it.
     chat.answerEdit ??= Promise.resolve()
     startTyping(chat)
+    syncAgentCard(chat)
+  }
+
+  function syncAgentCard(chat) {
+    fireAndForget('subagent status', () => agentBoards.sync(chat.sessionId))
+  }
+
+  async function restoreAgentCards() {
+    if (agentCardsRestored) return
+    agentCardsRestored = true
+    await stateReady
+    await Promise.all(Object.values(state.agentCards).map((card) => {
+      const chat = chatForLoaded(card.chatId, card.threadId)
+      return agentBoards.restore(chat, card, chat.sessionId)
+    }))
   }
 
   /** Whether the shown turn's reply was split by a message sent into it. */
@@ -2930,6 +2948,7 @@ export function apply(ctx, config) {
     chat.done = false
     startTyping(chat)
     chat.turnSource = 'telegram'
+    syncAgentCard(chat)
     chat.awaitingTurn = true
     chat.activeTurn = undefined
     chat.turnEpoch = (chat.turnEpoch ?? 0) + 1
@@ -3140,6 +3159,7 @@ export function apply(ctx, config) {
     chat.busy = true
     chat.done = false
     chat.turnSource = 'goal'
+    syncAgentCard(chat)
     chat.awaitingTurn = false
     chat.activeTurn = turn
     chat.turnEpoch = epoch
@@ -6912,6 +6932,7 @@ export function apply(ctx, config) {
         }
       })
     lifetime = current
+    fireAndForget('subagent status', restoreAgentCards)
   }
 
   /** Stop and start the runtime, coalescing overlapping requests. */
@@ -7124,6 +7145,13 @@ export function apply(ctx, config) {
     post: postAgentStatus,
     edit: editAgentStatus,
     remove: (chat, messageId) => deleteMessage(chat.chatId, chat.threadId, messageId),
+    runningOf: (sessionId) => runningSubagents(ctx, sessionId),
+    progressOf: (id) => subagentProgress(ctx, id),
+    save: (chat, card) => {
+      if (card === undefined) delete state.agentCards[chat.key]
+      else state.agentCards[chat.key] = { chatId: chat.chatId, threadId: chat.threadId, ...card }
+      void persistState()
+    },
     reportError,
     tr,
   })

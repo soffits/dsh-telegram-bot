@@ -129,7 +129,7 @@ function makeContext(agent) {
         return goalState.current
       },
     },
-    agents: { get: (id) => (id === agent.session.id ? agent : undefined), create: async () => ({ agent }), resume: async () => ({ agent }) },
+    agents: { get: (id) => (id === agent.session.id ? agent : undefined), list: () => [agent], create: async () => ({ agent }), resume: async () => ({ agent }) },
     sessionQuery: {
       listSessions: async () => [],
       readTitleSnapshot: async () => ({ title: { title: 'Generated title' } }),

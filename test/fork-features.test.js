@@ -2245,6 +2245,66 @@ test('subagents of a Telegram topic show in one status card that stays at the bo
   }
 })
 
+const helperOf = (host, id, parent) => {
+  const child = host.makeAgent(id, '/tmp/default-workspace')
+  Object.assign(child.session.header, { origin: 'subagent', parentSession: parent })
+  child.status = 'running'
+  return child
+}
+
+const cardTexts = (calls, method) => calls.filter((call) => call.method === method && String(call.body.text).startsWith('🤖'))
+
+test('a restart takes the old subagent card over, and a resumed helper comes back on it', async () => {
+  const startedAt = Date.now() - 600_000
+  const run = await start({}, {
+    sessions: { 'session-9': { sessionId: 'session-9', chatId: 100, threadId: 7009 } },
+    threads: { '100:7009': 'session-9' },
+    agentCards: { '100:7009': { chatId: 100, threadId: 7009, messageId: 900, savedAt: startedAt + 120_000, entries: [{ id: 'child-9', parentId: 'session-9', depth: 1, label: 'friend-qr', model: 'claude-opus-5-5', startedAt }] } },
+  })
+  try {
+    await wait(1700)
+    const [taken] = cardTexts(run.telegram.calls, 'editMessageText')
+    assert.equal(taken.body.message_id, 900)
+    assert.equal(taken.body.text, '🤖 1 subagent · done, 1 interrupted · claude-opus-5-5\n⚠️ friend-qr · 2m 0s · interrupted')
+    const child = helperOf(run.host, 'child-9', 'session-9')
+    child.emit('subagent/start', { runId: 'run-9', provider: 'spawn', id: 'child-9', local: true })
+    await wait(1700)
+    assert.equal(cardTexts(run.telegram.calls, 'sendMessage').length, 0, 'no second card')
+    assert.equal(cardTexts(run.telegram.calls, 'editMessageText').at(-1).body.text, '🤖 1 subagent · 1 running · claude-opus-5-5\n⏳ friend-qr · <1m')
+    assert.equal((await run.readState()).agentCards['100:7009'].messageId, 900)
+    child.status = 'idle'
+    child.emit('subagent/end', { runId: 'run-9', provider: 'spawn', id: 'child-9', local: true, stopReason: 'completed' })
+    await wait(1700)
+    assert.deepEqual((await run.readState()).agentCards, {})
+  } finally {
+    run.stop()
+  }
+})
+
+test('a turn the topic shows lists helpers already running, with how far they are', async () => {
+  const run = await start()
+  try {
+    run.telegram.push({ message_thread_id: 1, text: 'hello' })
+    await wait(250)
+    const parent = run.host.live.get('session-1')
+    parent.whenIdle = () => new Promise(() => {})
+    const child = helperOf(run.host, 'child-t', 'session-1')
+    run.host.services.sessionQuery.observeSession = async (id) => ({ projections: { values: id === 'session-1'
+      ? { subagentCatalog: [{ id: 'child-t', name: 'friend-qr', createdAt: 1, mode: 'continuable' }] }
+      : { todos: [{ content: 'read', status: 'completed' }, { content: 'compiling on the Mac', status: 'in_progress' }] } }, [Symbol.dispose]() {} })
+    await wait(1700)
+    assert.equal(cardTexts(run.telegram.calls, 'sendMessage').length, 0, 'the topic shows nothing yet')
+    run.telegram.push({ message_thread_id: 7001, text: 'are they really running?' })
+    await wait(1900)
+    assert.equal(cardTexts(run.telegram.calls, 'sendMessage').at(-1).body.text, '🤖 1 subagent · 1 running · claude-opus-5-5\n⏳ friend-qr · <1m · 1/2 · compiling on the Mac')
+    child.status = 'idle'
+    child.emit('subagent/end', { runId: 'run-t', provider: 'spawn', id: 'child-t', local: true, stopReason: 'completed' })
+    await wait(1700)
+  } finally {
+    run.stop()
+  }
+})
+
 test('the subagent card keeps one named line per child however many times it runs', async () => {
   const run = await start()
   try {

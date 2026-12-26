@@ -44,6 +44,7 @@ function makeHost() {
   const services = {
     credentials: { resolve: async () => ({ value: 'TEST_TOKEN' }) },
     agents: {
+      list: () => [],
       get: (id) => live.get(id),
       create: async ({ sessionId, meta }) => {
         const created = makeAgent(sessionId, meta?.cwd)

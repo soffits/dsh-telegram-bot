@@ -41,12 +41,13 @@ async function loadState() {
         goalPanels: parsed.goalPanels !== null && typeof parsed.goalPanels === 'object' && !Array.isArray(parsed.goalPanels) ? parsed.goalPanels : (parsed.goalPins !== null && typeof parsed.goalPins === 'object' && !Array.isArray(parsed.goalPins) ? parsed.goalPins : {}),
         migrations: parsed.migrations !== null && typeof parsed.migrations === 'object' && !Array.isArray(parsed.migrations) ? parsed.migrations : {},
         goalOrigins: parsed.goalOrigins !== null && typeof parsed.goalOrigins === 'object' && !Array.isArray(parsed.goalOrigins) ? parsed.goalOrigins : {},
+        agentCards: parsed.agentCards !== null && typeof parsed.agentCards === 'object' && !Array.isArray(parsed.agentCards) ? parsed.agentCards : {},
       }
     }
   } catch {
     // Missing or corrupt state is nonfatal; the next session creates a mapping.
   }
-  return { version: 2, sessions: {}, threads: {}, updateLedger: {}, updateOffset: 0, topicNames: {}, chatNames: {}, directChats: {}, directTopics: {}, goalPanels: {}, goalOrigins: {}, migrations: {} }
+  return { version: 2, sessions: {}, threads: {}, updateLedger: {}, updateOffset: 0, topicNames: {}, chatNames: {}, directChats: {}, directTopics: {}, goalPanels: {}, goalOrigins: {}, migrations: {}, agentCards: {} }
 }
 
 export { STATE_PATH, loadState }

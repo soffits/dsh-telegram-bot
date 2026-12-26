@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.26.0
+
+- The subagent card survives a restart: the bot takes the old message over, and resumed subagents come back on it.
+- A turn the topic shows lists the subagents already running, not only the ones it starts.
+- A subagent that keeps a todo list shows done/total and the step in progress.
+
 ## 0.25.3
 
 - Chats with their own default model (`chatDefaultModels`) can fall back to another model with dsh-fallback-models 0.7.0 or later, unless a model was picked in the topic.

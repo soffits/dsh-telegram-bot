@@ -86,6 +86,9 @@ function preprocessRelativeLinks(markdown) {
   return out.join('\n')
 }
 
+/** Stand-in for the % of a percent-escape while the Markdown is converted. */
+const PERCENT_MARK = 'qzpercentzq'
+
 /**
  * Convert assistant Markdown to Telegram MarkdownV2.
  * @param markdown - raw assistant text.
@@ -93,7 +96,10 @@ function preprocessRelativeLinks(markdown) {
  */
 function toTelegramMarkdown(markdown) {
   try {
-    return telegramifyMarkdown(preprocessTables(preprocessRelativeLinks(markdown)), 'escape')
+    // telegramify-markdown runs encodeURI over a link whose escapes decodeURI
+    // leaves alone (%3A, %2F, %3D...), turning % into %25; hide them from it.
+    const shielded = preprocessTables(preprocessRelativeLinks(markdown)).replace(/%(?=[0-9a-f]{2})/giu, PERCENT_MARK)
+    return telegramifyMarkdown(shielded, 'escape').replaceAll(PERCENT_MARK, '%')
   } catch {
     return markdown
   }

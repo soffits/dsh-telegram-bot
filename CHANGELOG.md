@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.26.1
+
+- Links with encoded characters (`%3A`, `%2F`, `%3D`...), such as sign-in links, arrive unchanged instead of being encoded a second time.
+
 ## 0.26.0
 
 - The subagent card survives a restart: the bot takes the old message over, and resumed subagents come back on it.

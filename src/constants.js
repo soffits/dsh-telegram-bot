@@ -15,6 +15,8 @@ export const RESTART_DEBOUNCE_MS = 300
  * arrive in the same topic within this window become a single prompt.
  */
 export const FORWARD_BATCH_MS = 1200
+/** How long a session that left its topic (/new) may still report back there. */
+export const FORMER_TOPIC_MS = 7 * 24 * 60 * 60_000
 
 /** Loader row id and settings namespace; the npm package name is @soffits/dsh-telegram-bot. */
 export const name = 'telegram-bot'

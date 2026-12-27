@@ -51,6 +51,76 @@ test('/new binds a fresh session to the same topic and keeps the old one in DSH'
   }
 })
 
+test('after /new the old session still reports what its background work found, in the topic and to the new session', async () => {
+  const run = await start()
+  try {
+    const old = await openSessionTopic(run)
+    run.telegram.push({ message_thread_id: 7001, text: '/new' })
+    await wait(200)
+    const fresh = run.host.live.get('session-2')
+    const before = run.telegram.calls.length
+    const settled = { id: 'n-1', role: 'user', content: [{ type: 'text', text: 'helper finished' }], source: { kind: 'subagent-settled', form: 'notice', summary: 'helper finished' } }
+    await playExternalTurn(old, 2, settled, 'The sync is fixed.')
+    const shown = sent(run.telegram.calls.slice(before), 7001).map((call) => call.body.text)
+    assert.equal(shown.length, 1, shown.join('\n---\n'))
+    assert.match(shown[0], /From the earlier conversation in this topic[\s\S]*The sync is fixed/u)
+    const copy = fresh.injected.at(-1)
+    assert.match(copy.content[0].text, /The sync is fixed\./u, 'the new session knows what the topic was told')
+    assert.equal(copy.source.principal.id, 'session-1')
+    assert.equal(fresh.received.length, 0, 'and starts no turn for it')
+  } finally {
+    run.stop()
+  }
+})
+
+test('after /new the old session stays quiet for typed prompts, silent answers, mirroring off, and once it has a topic again', async () => {
+  const post = { id: 'n', role: 'user', content: [{ type: 'text', text: 'note' }], source: { kind: 'dsh-session-post', principal: { kind: 'dsh-session', channel: 'dsh', id: 'session-x' } } }
+  for (const mirrorTurns of [true, false]) {
+    const run = await start({ mirrorTurns })
+    try {
+      const old = await openSessionTopic(run)
+      run.telegram.push({ message_thread_id: 7001, text: '/new' })
+      await wait(200)
+      const before = run.telegram.calls.length
+      await playExternalTurn(old, 2, { id: 'w', role: 'user', content: [{ type: 'text', text: 'typed on the web' }], source: { kind: 'user', rpcId: 'rpc-web' } }, 'read on the web')
+      await playExternalTurn(old, 3, post, '[SILENT]')
+      if (!mirrorTurns) await playExternalTurn(old, 4, post, 'not mirrored')
+      assert.deepEqual(texts(run.telegram.calls.slice(before), 7001), [], `mirrorTurns ${mirrorTurns}`)
+    } finally {
+      run.stop()
+    }
+  }
+  const back = await start({}, {
+    sessions: { 'session-old': { sessionId: 'session-old', chatId: 100, threadId: 7100, title: 'Chat' } },
+    threads: { '100:7100': 'session-old' },
+    topicNames: { '100:7001': 'Earlier', '100:7100': 'Chat' },
+    formerTopics: { 'session-old': { chatId: 100, threadId: 7001, at: Date.now() }, 'session-late': { chatId: 100, threadId: 7001, at: Date.now() - 8 * 24 * 60 * 60_000 } },
+  })
+  try {
+    await playExternalTurn(back.host.makeAgent('session-old', '/tmp/default-workspace'), 2, post, 'shown where it lives now')
+    await playExternalTurn(back.host.makeAgent('session-late', '/tmp/default-workspace'), 2, post, 'too long ago')
+    assert.deepEqual(texts(back.telegram.calls, 7001), [])
+    assert.ok(texts(back.telegram.calls, 7100).some((text) => text.includes('shown where it lives now')))
+  } finally {
+    back.stop()
+  }
+})
+
+test('a reply owed by a session that left its topic survives a bot restart', async () => {
+  const run = await start({}, {
+    sessions: { 'session-now': { sessionId: 'session-now', chatId: 100, threadId: 7001, title: 'Chat' } },
+    threads: { '100:7001': 'session-now' },
+    formerTopics: { 'session-old': { chatId: 100, threadId: 7001, at: Date.now() - 60_000 } },
+  })
+  try {
+    run.host.makeAgent('session-now', '/tmp/default-workspace')
+    await playExternalTurn(run.host.makeAgent('session-old', '/tmp/default-workspace'), 5, undefined, 'done after the restart')
+    assert.ok(texts(run.telegram.calls, 7001).some((text) => text.includes('done after the restart')))
+  } finally {
+    run.stop()
+  }
+})
+
 test('/new in All opens a new session topic', async () => {
   const run = await start()
   try {

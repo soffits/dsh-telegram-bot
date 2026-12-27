@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.26.2
+
+- After `/new`, the earlier session's late answers (a subagent or job it had started finishes) arrive in the topic, marked as from the earlier conversation, for a week. They used to go nowhere.
+
 ## 0.26.1
 
 - Links with encoded characters (`%3A`, `%2F`, `%3D`...), such as sign-in links, arrive unchanged instead of being encoded a second time.

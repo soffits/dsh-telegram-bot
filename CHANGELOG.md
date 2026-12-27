@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.0
+
+- Runs on DSH 0.4 as well as 0.3. The workspace lists read each workspace's folder the way DSH 0.4 stores it.
+
 ## 0.26.2
 
 - After `/new`, the earlier session's late answers (a subagent or job it had started finishes) arrive in the topic, marked as from the earlier conversation, for a week. They used to go nowhere.

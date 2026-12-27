@@ -328,11 +328,16 @@ export function apply(ctx, config) {
     return typeof configured === 'string' && configured.length > 0 ? resolve(configured) : process.cwd()
   }
 
+  /** @returns the open Workspace with this id, as the SDK lists it. */
+  function findWorkspace(id) {
+    return listWorkspaces(ctx).find((entry) => entry.id === id)
+  }
+
   /** @returns the default Workspace path, or the configured fallback cwd. */
   function defaultWorkspaceCwd() {
     try {
-      const workspaces = ctx.get('workspaceRegistry')?.list() ?? []
-      const preferred = workspaces.find((entry) => basename(entry.path) === 'default-workspace') ?? workspaces[0]
+      const workspaces = listWorkspaces(ctx)
+      const preferred = workspaces.find((entry) => basename(entry.path ?? '') === 'default-workspace') ?? workspaces[0]
       if (typeof preferred?.path === 'string' && preferred.path.length > 0) return preferred.path
     } catch {
       // Fall through to the agent default.
@@ -4888,9 +4893,7 @@ export function apply(ctx, config) {
    * @param signal - request lifetime.
    */
   async function showWorkspaces(chatId, threadId, signal, messageId) {
-    const registry = ctx.get('workspaceRegistry')
-    const workspaces = registry === undefined ? [] : registry.list()
-    const rows = workspaces.slice(0, 10).map((workspace) => [{
+    const rows = listWorkspaces(ctx).slice(0, 10).map((workspace) => [{
       text: `📁 ${shortLabel(workspace.title || workspace.path, 44)}`,
       callback_data: `w:${workspace.id}`,
     }])
@@ -4933,8 +4936,7 @@ export function apply(ctx, config) {
       await send(chatId, tr('sessionQuery is unavailable in this profile.', 'sessionQuery недоступен в этом профиле.', '这个配置不支持 sessionQuery。'), signal, threadId)
       return
     }
-    const registry = ctx.get('workspaceRegistry')
-    const workspace = workspaceRef === 'all' || workspaceRef === undefined ? undefined : registry?.get(workspaceRef)
+    const workspace = workspaceRef === 'all' ? undefined : findWorkspace(workspaceRef)
     const matching = await sessionsInWorkspace(ctx, workspace, 12, signal)
     const rows = []
     if (workspace !== undefined) {
@@ -4977,8 +4979,7 @@ export function apply(ctx, config) {
       `${tr('Workspace', 'Workspace', '工作区')}: \`${String(record?.header.cwd ?? 'unknown').replaceAll('`', '\\`')}\`\n` +
       `${tr('Status', 'Статус', '状态')}: ${record?.live ? tr('live', 'активна', '运行中') : tr('persisted', 'сохранена', '已保存')}\n\n` +
       `${preview.length > 0 ? clipPreview(preview) : tr('No assistant messages yet.', 'Пока нет ответов ассистента.', '还没有助手消息。')}`
-    const workspace = ctx.get('workspaceRegistry')?.list()
-      ?.find((entry) => entry.path === record?.header.cwd)
+    const workspace = listWorkspaces(ctx).find((entry) => entry.path === record?.header.cwd)
     const rows = []
     if (workspace !== undefined) {
       rows.push([{ text: tr('➕ New session in this workspace', '➕ Новая сессия в этом workspace', '➕ 在此工作区新建会话'), callback_data: `n:${workspace.id}` }])
@@ -5142,7 +5143,7 @@ export function apply(ctx, config) {
           await bindTopic(chatState, { sessionId: ref }, signal, query.message.message_id)
           return
         }
-        const workspace = ctx.get('workspaceRegistry')?.get(ref)
+        const workspace = findWorkspace(ref)
         if (typeof workspace?.path !== 'string' || workspace.path.length === 0) {
           await send(chat.id, tr('Workspace not found. Send /workspace again.', 'Workspace не найден. Отправь /workspace снова.', '找不到工作区，请重新发送 /workspace。'), signal, threadId)
           return
@@ -5165,8 +5166,7 @@ export function apply(ctx, config) {
         return
       }
       if (prefix === 'n') {
-        const registry = ctx.get('workspaceRegistry')
-        const target = registry?.get(ref)?.path
+        const target = findWorkspace(ref)?.path
         if (typeof target !== 'string' || target.length === 0) {
           await send(chat.id, tr('Workspace not found. Open /sessions again.', 'Workspace не найден. Открой /sessions заново.', '找不到工作区，请重新打开 /sessions。'), signal, threadId)
           return

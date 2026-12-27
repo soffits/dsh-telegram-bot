@@ -166,8 +166,8 @@ export function makeHost() {
       readSession: async () => ({ events: [] }),
     },
     workspaceRegistry: {
-      list: () => workspaces,
-      get: (id) => workspaces.find((workspace) => workspace.id === id),
+      list: () => workspaces.map(({ path, ...workspace }) => ({ ...workspace, defaultEnvironmentId: `env-${workspace.id}` })),
+      environments: { mainDirectory: (id) => workspaces.find((workspace) => `env-${workspace.id}` === id)?.path },
       create: async () => ({ id: 'workspace-new', attachSession() {} }),
     },
     llm: {

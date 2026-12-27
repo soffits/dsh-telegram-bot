@@ -9,6 +9,7 @@ import {
   BOT_COMMANDS,
   BOT_COMMANDS_RU,
   BOT_COMMANDS_ZH,
+  FORMER_TOPIC_MS,
   FORWARD_BATCH_MS,
   MAX_TELEGRAM_TEXT,
   OUTBOX_DIR,
@@ -136,7 +137,7 @@ export function apply(ctx, config) {
   /** Invalidates a start that was overtaken by stop/restart. */
   let startEpoch = 0
   /** Durable chat → session mapping. */
-  let state = { version: 2, sessions: {}, threads: {}, updateLedger: {}, updateOffset: 0, topicNames: {}, directChats: {}, directTopics: {}, goalPanels: {}, pickedModels: {}, agentCards: {} }
+  let state = { version: 2, sessions: {}, threads: {}, updateLedger: {}, updateOffset: 0, topicNames: {}, directChats: {}, directTopics: {}, goalPanels: {}, pickedModels: {}, agentCards: {}, formerTopics: {} }
   /** Serializes state-file writes. */
   let stateWrite = Promise.resolve()
   /** Diagnostic counter for topic creation attempts. */
@@ -306,6 +307,7 @@ export function apply(ctx, config) {
     chat.sessionId = sessionId
     if (typeof cwd === 'string' && cwd.length > 0) chat.cwd = cwd
     state.threads[chat.key] = sessionId
+    delete state.formerTopics[sessionId]
     state.sessions[sessionId] = {
       sessionId,
       chatId: chat.chatId,
@@ -2799,7 +2801,10 @@ export function apply(ctx, config) {
   function onMirrorEvent(session, event) {
     if (lifetime === undefined) return
     const chat = chatForSession(session?.id)
-    if (chat === undefined) return
+    if (chat === undefined) {
+      onFormerTopicEvent(session?.id, event)
+      return
+    }
     // A steered message may open a turn of its own (the previous one ended as
     // it landed); that turn is shown even with mirroring off. Once a turn ends
     // with nothing left in the inbox, every steered message has been taken.
@@ -2877,6 +2882,51 @@ export function apply(ctx, config) {
         return
       }
       finalizeSafely(chat)
+    }
+  }
+
+  /** Turns running in sessions that left their topic, by session id: `{ turn, typed, text }`. */
+  const formerTurns = new Map()
+
+  /**
+   * A session that left its topic (/new, or another session bound there) may
+   * still have helpers or jobs running, whose end wakes it. The person who
+   * asked reads that topic, so the answer goes there, and through sendToTopic
+   * it is also in the session that has the topic now. A turn a person typed
+   * in another client is read there and stays out.
+   * @param sessionId - the session the event belongs to.
+   * @param event - durable session event.
+   */
+  function onFormerTopicEvent(sessionId, event) {
+    const former = stateLoaded && typeof sessionId === 'string' ? state.formerTopics[sessionId] : undefined
+    if (former === undefined || Date.now() - former.at > FORMER_TOPIC_MS || readLive(config.mirrorTurns, true) !== true) {
+      formerTurns.delete(sessionId)
+      return
+    }
+    if (event.type === 'turn/start') {
+      formerTurns.set(sessionId, { turn: event.data?.turn, typed: false, text: '' })
+      return
+    }
+    const running = formerTurns.get(sessionId)
+    if (running === undefined) return
+    if (event.type === 'user/message') {
+      const source = event.data?.source
+      if (source?.kind === 'user' && senderSession(source.principal) === undefined) running.typed = true
+    } else if (event.type === 'assistant/message') {
+      const text = messageAnswer(event.data?.message ?? event.data)
+      if (text.length > 0) running.text = text
+    } else if (event.type === 'turn/end' && event.data?.turn === running.turn) {
+      formerTurns.delete(sessionId)
+      const { text } = cutSilent(running.text)
+      if (running.typed || text.length === 0) return
+      const label = tr('↩️ From the earlier conversation in this topic', '↩️ Из прежнего разговора в этом топике', '↩️ 来自这个主题之前的对话')
+      fireAndForget('former-topic', () => sendToTopic({
+        to: former.threadId,
+        chat: former.chatId,
+        text: `${label}\n\n${text}`,
+        from: { sessionId },
+        operationId: `former:${sessionId}:${running.turn}`,
+      }))
     }
   }
 
@@ -4745,6 +4795,7 @@ export function apply(ctx, config) {
       }
       state.sessions[sessionId] = record
       state.threads[`${chatId}:${threadId}`] = sessionId
+      delete state.formerTopics[sessionId]
       await persistState()
       await deliverSessionTopic(record, chatId, signal)
       return record
@@ -5258,7 +5309,23 @@ export function apply(ctx, config) {
     if (typeof previousId === 'string' && state.sessions[previousId]?.threadId === chatState.threadId) {
       delete state.sessions[previousId]
     }
+    if (typeof previousId === 'string') rememberFormerTopic(previousId, chatState)
     return previousId
+  }
+
+  /**
+   * Remember the topic a session was in, so work it still has running there
+   * can report back (see onFormerTopicEvent).
+   * @param sessionId - the session that leaves the topic.
+   * @param chatState - the topic it leaves.
+   */
+  function rememberFormerTopic(sessionId, chatState) {
+    if (typeof chatState.threadId !== 'number' || isAllThread(chatState.threadId)) return
+    const now = Date.now()
+    for (const [id, former] of Object.entries(state.formerTopics)) {
+      if (now - former.at > FORMER_TOPIC_MS) delete state.formerTopics[id]
+    }
+    state.formerTopics[sessionId] = { chatId: chatState.chatId, threadId: chatState.threadId, at: now }
   }
 
   /**
@@ -5305,6 +5372,9 @@ export function apply(ctx, config) {
     }
     delete state.threads[key]
     for (const [id] of records) delete state.sessions[id]
+    for (const [id, former] of Object.entries(state.formerTopics)) {
+      if (String(former.chatId) === String(chatId) && former.threadId === threadId) delete state.formerTopics[id]
+    }
     const dropped = new Set([sessionId, ...records.map(([id]) => id)])
     for (const [goalId, origin] of Object.entries(state.goalOrigins ?? {})) {
       if (dropped.has(origin?.sessionId)) delete state.goalOrigins[goalId]

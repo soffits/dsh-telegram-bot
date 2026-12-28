@@ -72,6 +72,15 @@ export function isTopicGone(description) {
   return /message thread not found|(?:topic|thread)[^.]{0,40}(?:not found|deleted)|TOPIC_ID_INVALID|TOPIC_DELETED/iu.test(String(description ?? ''))
 }
 
+/**
+ * Whether a Bot API error means the message to edit no longer exists or can no longer be edited.
+ * @param description - Telegram's error description.
+ * @returns true for a deleted or uneditable message.
+ */
+export function isMessageGone(description) {
+  return /message to edit not found|message can't be edited|MESSAGE_ID_INVALID|^(?:Bad Request: )?not found$/iu.test(String(description ?? ''))
+}
+
 /** True when a thread id denotes the chat-wide All topic. */
 function isAllTopic(threadId) {
   return threadId === undefined || threadId === null || threadId === 0 || threadId === 1

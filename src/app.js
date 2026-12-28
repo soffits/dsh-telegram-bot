@@ -90,7 +90,7 @@ import { clientTimeZone, formatTelegramDate, resolveTimeZone } from './clock.js'
 import { loadState, STATE_PATH } from './state.js'
 import { createUpdateAdmission } from './update-ledger.js'
 import { publishStatus } from './status.js'
-import { deliveredToTopic, isAutoCommandTopic, isTopicGone, resolveSendTarget, titlePlaces, topicNameOf, topicTargetFor, uploadMethod } from './topics.js'
+import { deliveredToTopic, isAutoCommandTopic, isMessageGone, isTopicGone, resolveSendTarget, titlePlaces, topicNameOf, topicTargetFor, uploadMethod } from './topics.js'
 import { spokenMediaOf } from './voice.js'
 import { createStickerLibrary, describeSticker, STICKER_PREVIEW_DIR } from './stickers.js'
 import { composePrompt, describeForward, DOWNLOAD_LIMIT_BYTES, downloadableFile, isForwarded, messageBody, repliedMessage, replyReference } from './message-context.js'
@@ -1131,7 +1131,7 @@ export function apply(ctx, config) {
       return true
     } catch (error) {
       const message = messageOf(error)
-      if (!signal.aborted && !/not modified/i.test(message)) warn(`editMessageText failed: ${message}`)
+      if (!signal.aborted && !/not modified/i.test(message) && !isMessageGone(message)) warn(`editMessageText failed: ${message}`)
       return /not modified/i.test(message)
     }
   }
@@ -4701,7 +4701,7 @@ export function apply(ctx, config) {
     } catch (error) {
       const message = messageOf(error)
       if (/not modified/i.test(message)) return 'ok'
-      if (/message to edit not found|message can't be edited|message_id_invalid/i.test(message)) return 'gone'
+      if (isMessageGone(message)) return 'gone'
       if (!bridgeAbort.signal.aborted) warn(`subagent status edit failed: ${message}`)
       return 'failed'
     }
@@ -6602,7 +6602,7 @@ export function apply(ctx, config) {
     } catch (error) {
       const detail = messageOf(error)
       if (/not modified/iu.test(detail)) return true
-      if (/message to edit not found|message can't be edited|MESSAGE_ID_INVALID|message_id_invalid/iu.test(detail)) return false
+      if (isMessageGone(detail)) return false
       throw error
     }
   }

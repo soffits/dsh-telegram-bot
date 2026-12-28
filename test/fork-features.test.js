@@ -7,7 +7,7 @@ import test from 'node:test'
 import { STATUS_DIR } from '../src/constants.js'
 import { enqueue, waitForResult } from '@soffits/dsh-plugin-sdk/channel'
 import { OUTBOX_DIR } from '../src/constants.js'
-import { isAutoCommandTopic, isTopicGone, resolveSendTarget, titlePlaces, topicNameOf } from '../src/topics.js'
+import { isAutoCommandTopic, isMessageGone, isTopicGone, resolveSendTarget, titlePlaces, topicNameOf } from '../src/topics.js'
 import { CATALOG_GROUPS, GEMINI, OPUS, start, wait } from './fakes.js'
 import { Config } from '../src/config.js'
 
@@ -652,6 +652,15 @@ test('send targets are thread ids the bot knows; names are not addresses', () =>
   assert.equal(isTopicGone('Bad Request: TOPIC_ID_INVALID'), true)
   assert.equal(isTopicGone('Bad Request: TOPIC_DELETED'), true)
   assert.equal(isTopicGone('Bad Request: TOPIC_CLOSED'), false, 'a closed topic can be reopened')
+})
+
+test('an edit that finds its message deleted is told apart from a failed one', () => {
+  for (const detail of ['message to edit not found', "message can't be edited", 'MESSAGE_ID_INVALID', 'not Found']) {
+    assert.equal(isMessageGone(`Bad Request: ${detail}`), true, detail)
+  }
+  for (const detail of ['message thread not found', 'chat not found', 'message is not modified']) {
+    assert.equal(isMessageGone(`Bad Request: ${detail}`), false, detail)
+  }
 })
 
 /** State with one topic named "Notify" bound to session-notify. */

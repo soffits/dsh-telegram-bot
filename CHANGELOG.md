@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.1
+
+- A live preview that is deleted while its last edit is on the way is no longer logged as a failed edit, and Telegram's short "not Found" answer counts as a deleted message everywhere.
+
 ## 0.27.0
 
 - Runs on DSH 0.4 as well as 0.3. The workspace lists read each workspace's folder the way DSH 0.4 stores it.

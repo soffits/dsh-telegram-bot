@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.28.0
+
+- `chatShortcuts`: a word a chat can send with one tap, from a button under its message box or a command in its own menu. Other chats see neither, and answers stream as before.
+
 ## 0.27.1
 
 - A live preview that is deleted while its last edit is on the way is no longer logged as a failed edit, and Telegram's short "not Found" answer counts as a deleted message everywhere.

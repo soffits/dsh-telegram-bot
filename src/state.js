@@ -42,13 +42,16 @@ async function loadState() {
         migrations: parsed.migrations !== null && typeof parsed.migrations === 'object' && !Array.isArray(parsed.migrations) ? parsed.migrations : {},
         goalOrigins: parsed.goalOrigins !== null && typeof parsed.goalOrigins === 'object' && !Array.isArray(parsed.goalOrigins) ? parsed.goalOrigins : {},
         agentCards: parsed.agentCards !== null && typeof parsed.agentCards === 'object' && !Array.isArray(parsed.agentCards) ? parsed.agentCards : {},
+        shortcutTopics: parsed.shortcutTopics !== null && typeof parsed.shortcutTopics === 'object' && !Array.isArray(parsed.shortcutTopics) ? parsed.shortcutTopics : {},
+        shortcutMenus: Array.isArray(parsed.shortcutMenus) ? parsed.shortcutMenus : [],
+        lastAnswers: parsed.lastAnswers !== null && typeof parsed.lastAnswers === 'object' && !Array.isArray(parsed.lastAnswers) ? parsed.lastAnswers : {},
         formerTopics: parsed.formerTopics !== null && typeof parsed.formerTopics === 'object' && !Array.isArray(parsed.formerTopics) ? parsed.formerTopics : {},
       }
     }
   } catch {
     // Missing or corrupt state is nonfatal; the next session creates a mapping.
   }
-  return { version: 2, sessions: {}, threads: {}, updateLedger: {}, updateOffset: 0, topicNames: {}, chatNames: {}, directChats: {}, directTopics: {}, goalPanels: {}, goalOrigins: {}, migrations: {}, agentCards: {}, formerTopics: {} }
+  return { version: 2, sessions: {}, threads: {}, updateLedger: {}, updateOffset: 0, topicNames: {}, chatNames: {}, directChats: {}, directTopics: {}, goalPanels: {}, goalOrigins: {}, migrations: {}, agentCards: {}, formerTopics: {}, shortcutTopics: {}, shortcutMenus: [], lastAnswers: {} }
 }
 
 export { STATE_PATH, loadState }

@@ -90,6 +90,7 @@ import { clientTimeZone, formatTelegramDate, resolveTimeZone } from './clock.js'
 import { loadState, STATE_PATH } from './state.js'
 import { createUpdateAdmission } from './update-ledger.js'
 import { publishStatus } from './status.js'
+import { chatsWithShortcuts, shortcutCommands, shortcutFor, shortcutKeyboard, shortcutsOf } from './shortcuts.js'
 import { deliveredToTopic, isAutoCommandTopic, isMessageGone, isTopicGone, resolveSendTarget, titlePlaces, topicNameOf, topicTargetFor, uploadMethod } from './topics.js'
 import { spokenMediaOf } from './voice.js'
 import { createStickerLibrary, describeSticker, STICKER_PREVIEW_DIR } from './stickers.js'
@@ -1001,11 +1002,34 @@ export function apply(ctx, config) {
           await call('deleteMyCommands', { scope: { type: 'default' }, language_code: code }, signal, 15_000).catch(() => {})
         }
       }
+      await publishShortcutMenus(commands, signal)
       await publishStatus({ commands: 'published', commandsLanguage: language })
     } catch (error) {
       if (!signal.aborted) warn(`setMyCommands failed: ${messageOf(error)}`)
       await publishStatus({ commands: 'failed', detail: messageOf(error) })
     }
+  }
+
+  /**
+   * Give each chat with shortcuts its own menu, and take it away from chats
+   * that no longer have any.
+   * @param commands - the menu every chat has.
+   * @param signal - runtime lifetime.
+   */
+  async function publishShortcutMenus(commands, signal) {
+    await stateReady
+    const wanted = chatsWithShortcuts(config).filter((chatId) => shortcutCommands(shortcutsOf(config, chatId)).length > 0)
+    for (const chatId of wanted) {
+      const own = shortcutCommands(shortcutsOf(config, chatId)).filter((entry) => !commands.some((other) => other.command === entry.command))
+      await call('setMyCommands', { commands: [...own, ...commands], scope: { type: 'chat', chat_id: Number(chatId) } }, signal, 15_000)
+        .catch((error) => { if (!signal.aborted) warn(`setMyCommands for chat ${chatId} failed: ${messageOf(error)}`) })
+    }
+    for (const chatId of state.shortcutMenus ?? []) {
+      if (!wanted.includes(chatId)) await call('deleteMyCommands', { scope: { type: 'chat', chat_id: Number(chatId) } }, signal, 15_000).catch(() => {})
+    }
+    if (wanted.join() === (state.shortcutMenus ?? []).join()) return
+    state.shortcutMenus = wanted
+    await persistState()
   }
 
   /** Publish the menu again once extensions stop changing, while the bot runs. */
@@ -1396,6 +1420,60 @@ export function apply(ctx, config) {
       await publishStatus({ lastFormatFallback: detail })
       return plain()
     }
+  }
+
+  /**
+   * Send the last message of a finished answer. It brings the chat's shortcut
+   * buttons, or takes them away when the chat no longer has any. Telegram
+   * refuses to edit a message with such a keyboard, so a live draft never has one.
+   * @returns the Bot API result.
+   */
+  async function sendFinished(chatId, text, signal, threadId, { format, extra = {} } = {}) {
+    const key = `${chatId}:${threadId ?? 0}`
+    const keyboard = shortcutKeyboard(shortcutsOf(config, chatId))
+    const shown = state.shortcutTopics?.[key]
+    if (extra.reply_markup !== undefined || (keyboard === undefined && shown === undefined)) return sendAnswer(chatId, text, signal, threadId, { format, extra })
+    const result = await sendAnswer(chatId, text, signal, threadId, { format, extra: { ...extra, reply_markup: keyboard ?? { remove_keyboard: true } } })
+    const now = keyboard === undefined ? undefined : JSON.stringify(keyboard.keyboard)
+    if (now !== shown) {
+      state.shortcutTopics ??= {}
+      if (now === undefined) delete state.shortcutTopics[key]
+      else state.shortcutTopics[key] = now
+      await persistState()
+    }
+    return result
+  }
+
+  /** Whether a topic still has to get the chat's current shortcut buttons. */
+  function lacksShortcuts(chatId, threadId) {
+    const keyboard = shortcutKeyboard(shortcutsOf(config, chatId))
+    return keyboard !== undefined && state.shortcutTopics?.[`${chatId}:${threadId ?? 0}`] !== JSON.stringify(keyboard.keyboard)
+  }
+
+  /**
+   * Put a finished answer in place of its live draft, with the chat's
+   * shortcut buttons on it. Happens once per topic; later answers end as an
+   * edit of the draft, and the buttons stay.
+   * @returns true when the answer replaced the draft.
+   */
+  async function replaceDraft(chatId, messageId, text, signal, threadId) {
+    try {
+      const result = await sendFinished(chatId, text, signal, threadId, { extra: { disable_notification: true } })
+      if (result?.message_id === undefined) return false
+    } catch (error) {
+      if (!signal.aborted) warn(`shortcut buttons not shown: ${messageOf(error)}`)
+      return false
+    }
+    await deleteMessage(chatId, threadId, messageId)
+    return true
+  }
+
+  /** Remember the topic whose answer the person saw last, for shortcuts sent in All. */
+  function noteAnswered(chatId, threadId) {
+    if (shortcutsOf(config, chatId).length === 0 || isAllThread(threadId) || state.lastAnswers?.[chatId] === threadId) return
+    state.lastAnswers ??= {}
+    state.lastAnswers[chatId] = threadId
+    void persistState()
   }
 
   /**
@@ -2606,18 +2684,20 @@ export function apply(ctx, config) {
       // outbound extension decides how a long one fits.
       const whole = !extensions.liveDrafts(chat.chatId)
       const chunks = whole ? [answer] : splitAnswerText(answer)
+      const sendChunk = (index) => (index === chunks.length - 1 ? sendFinished : sendAnswer)(chat.chatId, chunks[index], bridgeAbort.signal, chat.threadId)
       if (messageId !== null && whole) {
         await deleteMessage(chat.chatId, chat.threadId, messageId)
-        await sendAnswer(chat.chatId, chunks[0], bridgeAbort.signal, chat.threadId)
+        await sendChunk(0)
       } else if (messageId !== null) {
-        const edited = await editAnswer(chat.chatId, messageId, chunks[0], bridgeAbort.signal, chat.threadId)
-        if (!edited) await sendAnswer(chat.chatId, chunks[0], bridgeAbort.signal, chat.threadId)
+        const placed = chunks.length === 1 && lacksShortcuts(chat.chatId, chat.threadId)
+          && await replaceDraft(chat.chatId, messageId, chunks[0], bridgeAbort.signal, chat.threadId)
+        const edited = placed || await editAnswer(chat.chatId, messageId, chunks[0], bridgeAbort.signal, chat.threadId)
+        if (!edited) await sendChunk(0)
       } else {
-        await sendAnswer(chat.chatId, chunks[0], bridgeAbort.signal, chat.threadId)
+        await sendChunk(0)
       }
-      for (const chunk of chunks.slice(1)) {
-        await sendAnswer(chat.chatId, chunk, bridgeAbort.signal, chat.threadId)
-      }
+      for (let index = 1; index < chunks.length; index += 1) await sendChunk(index)
+      noteAnswered(chat.chatId, chat.threadId)
     }
     // Local images in the reply show inline in the Web UI only; upload them
     // independently so the next queued prompt does not wait for media.
@@ -4438,7 +4518,7 @@ export function apply(ctx, config) {
           for (const [index, chunk] of chunks.entries()) {
             const last = index === chunks.length - 1
             const markup = last && actions !== undefined ? { reply_markup: { inline_keyboard: actionKeyboard(actionToken, actions.buttons) } } : {}
-            const result = await sendAnswer(chatId, chunk, signal, threadId, { format, extra: { ...extra, ...markup } })
+            const result = await (last ? sendFinished : sendAnswer)(chatId, chunk, signal, threadId, { format, extra: { ...extra, ...markup } })
             if (result?.message_id === undefined) throw new Error('Telegram did not accept the message.')
             messageIds.push(result.message_id)
             if (last && actions !== undefined) await actionStore.add(actionToken, { ...actions, chatId, threadId, messageId: result.message_id })
@@ -4458,6 +4538,7 @@ export function apply(ctx, config) {
           const result = await uploadFile(chatId, threadId, file, signal, { asVoice: request?.asVoice === true, silent })
           if (result?.message_id !== undefined) messageIds.push(result.message_id)
         }
+        if (text.trim().length > 0) noteAnswered(chatId, threadId)
         // The turn already said something in its topic (a sticker, a file, a
         // message), so an empty final answer needs no "Done" placeholder.
         if (own !== undefined && messageIds.length > 0) markTurnSent(own, own.activeTurn)
@@ -5370,6 +5451,7 @@ export function apply(ctx, config) {
       chat.bindPrompts = []
       chats.delete(key)
     }
+    delete state.shortcutTopics?.[key]
     delete state.threads[key]
     for (const [id] of records) delete state.sessions[id]
     for (const [id, former] of Object.entries(state.formerTopics)) {
@@ -5649,6 +5731,14 @@ export function apply(ctx, config) {
       if (seen.message !== message) return handleMessage(seen.message, signal, type, commit)
     }
 
+    const shortcut = forwarded || hasAttachment ? undefined : shortcutFor(shortcutsOf(config, chat.id), text)
+    const restated = (changes) => {
+      const again = { ...message, ...changes }
+      if (extended.has(message)) extended.set(again, extended.get(message))
+      return handleMessage(again, signal, type, commit)
+    }
+    if (shortcut !== undefined && text !== shortcut.text.trim()) return restated({ text: shortcut.text.trim(), entities: undefined })
+
     const chatState = await chatFor(chat.id, threadId)
     // Forwarded text is content, never an answer to a pending question or a command.
     if (!forwarded && await consumeQuestionReply(chatState, text ?? '', signal)) return
@@ -5687,6 +5777,16 @@ export function apply(ctx, config) {
     if (isAutoCommandTopic(command, text, state.topicNames?.[topicKey], freshTopic)) {
       await answerInAll(message, signal, type)
       return
+    }
+    // Sent in All, a shortcut belongs to the answer the person saw last.
+    const answered = shortcut === undefined ? undefined : state.lastAnswers?.[chat.id]
+    if (typeof answered === 'number' && typeof state.threads[`${chat.id}:${answered}`] === 'string') {
+      if (isAllThread(threadId)) return restated({ message_thread_id: answered })
+      if (freshTopic && shortcutFor([shortcut], state.topicNames?.[topicKey]) !== undefined) {
+        await commit()
+        await answerInAll(message, signal, type, answered)
+        return
+      }
     }
 
     if (text.startsWith('🤖 Model:')) {
@@ -6304,13 +6404,14 @@ export function apply(ctx, config) {
    * @param message - the command message, still carrying its topic.
    * @param signal - runtime lifetime.
    * @param type - Telegram update key, for diagnostics.
+   * @param target - topic to run it in instead of All.
    */
-  async function answerInAll(message, signal, type) {
+  async function answerInAll(message, signal, type, target) {
     const chatId = message.chat.id
     const threadId = message.message_thread_id ?? inferredTopicId(message)
     const key = `${chatId}:${threadId}`
     const { message_thread_id: _thread, direct_messages_topic: _directTopic, is_topic_message: _topic, ...rest } = message
-    const inAll = { ...rest }
+    const inAll = target === undefined ? { ...rest } : { ...rest, message_thread_id: target }
     // The reply target of a topic's first message is the topic creation itself.
     if (inAll.reply_to_message?.forum_topic_created !== undefined) delete inAll.reply_to_message
     await handleMessage(inAll, signal, type)

@@ -99,6 +99,7 @@ Restart `dsh web` after installing or updating the plugin. Then open **Settings 
 | `cwd` | Working directory for Telegram-created sessions |
 | `agentPreset` | Preset mounted for Telegram sessions; default `standard` |
 | `chatDefaultModels` | A default model per chat, by chat id (a private chat's id is its user's id); see [Default model per chat](#default-model-per-chat) |
+| `chatShortcuts` | Words a chat can send with one tap, by chat id: a button under its message box and a command in its own menu; see [One-tap words](#one-tap-words) |
 | `timeZone` | IANA zone of the people writing to the bot, such as `Europe/Berlin`; message times are shown in it and DSH gets it as each prompt's client zone, so the [time-context](https://www.npmjs.com/package/@deepseek-ai/dsh-time-context) clock reads in that zone instead of asking for one. Empty (default) means the DSH process's zone |
 | Allowed users | Telegram user ids or `@usernames` |
 | Allowed chats | Telegram chat ids or `@channelnames` |
@@ -118,9 +119,28 @@ Restart `dsh web` after installing or updating the plugin. Then open **Settings 
 | Bot language | `en` (default), `ru` or `zh` |
 | Enable bot | Start or pause Telegram polling |
 
-The voice fields, the name fields, `timeZone`, `controlChat`, `busyMessages` and `chatDefaultModels` have no controls on the settings page yet; set them in the profile's `cordis.patch.yml` under the `telegram-bot` row's `config`.
+The voice fields, the name fields, `timeZone`, `controlChat`, `busyMessages`, `chatDefaultModels` and `chatShortcuts` have no controls on the settings page yet; set them in the profile's `cordis.patch.yml` under the `telegram-bot` row's `config`.
 
 The token field only reports whether a token is configured. A token supplied through the environment cannot be overwritten from the page.
+
+### One-tap words
+
+`chatShortcuts` gives one chat a word it can send with a tap. The session gets the word as if the person had typed it, and other chats see neither the button nor the command.
+
+```yaml
+  chatShortcuts:
+    "123456789":
+      - text: skip
+        command: skip
+        description: Leave the last question to the agent
+```
+
+- `text` is the button's label and what is sent. `button: false` leaves the button out.
+- `command` (optional) puts `/skip` at the top of that chat's command menu. Pick a name the bot doesn't use.
+- Telegram can't edit a message that carries such a button, so live drafts never do: answers stream as usual, and once per topic a finished answer is sent anew in place of its draft, without a sound, to bring the button. From then on it stays.
+- Pressed in All, the word goes to the topic whose answer came last.
+
+What the word means is up to the agent; [dsh-message-context](https://github.com/soffits/dsh-message-context) can put a fixed line next to it (`phrases`).
 
 ### Default model per chat
 

@@ -63,6 +63,16 @@ export const Config = z.object({
     reasoningEffort: z.string(),
   })).default({}).volatile(),
   /**
+   * Words a chat can send with one tap, by chat id: a button under its message
+   * box and a command in its own menu. Other chats see neither.
+   */
+  chatShortcuts: z.dict(z.array(z.object({
+    text: z.string().required(),
+    button: z.boolean().default(true),
+    command: z.string().pattern(/^[a-z0-9_]{0,32}$/u).default(''),
+    description: z.string().default(''),
+  }))).default({}).volatile(),
+  /**
    * Time zone of the people writing to the bot (IANA name such as
    * `Europe/Berlin`). Each prompt's notice says when the message was sent in
    * this zone, and DSH gets it as the prompt's client zone. Empty means the

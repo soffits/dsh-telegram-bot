@@ -1424,30 +1424,30 @@ export function apply(ctx, config) {
 
   /**
    * Send the last message of a finished answer. It brings the chat's shortcut
-   * buttons, or takes them away when the chat no longer has any. Telegram
-   * refuses to edit a message with such a keyboard, so a live draft never has one.
+   * buttons when the topic doesn't have them as they are now, or takes them away
+   * when the chat no longer has any. A topic that has them gets a plain message,
+   * because every message with the keyboard opens it again for a person who
+   * folded it. Telegram refuses to edit a message with such a keyboard, so a
+   * live draft never has one.
    * @returns the Bot API result.
    */
   async function sendFinished(chatId, text, signal, threadId, { format, extra = {} } = {}) {
     const key = `${chatId}:${threadId ?? 0}`
     const keyboard = shortcutKeyboard(shortcutsOf(config, chatId))
-    const shown = state.shortcutTopics?.[key]
-    if (extra.reply_markup !== undefined || (keyboard === undefined && shown === undefined)) return sendAnswer(chatId, text, signal, threadId, { format, extra })
+    const wanted = keyboard === undefined ? undefined : JSON.stringify(keyboard)
+    if (extra.reply_markup !== undefined || wanted === state.shortcutTopics?.[key]) return sendAnswer(chatId, text, signal, threadId, { format, extra })
     const result = await sendAnswer(chatId, text, signal, threadId, { format, extra: { ...extra, reply_markup: keyboard ?? { remove_keyboard: true } } })
-    const now = keyboard === undefined ? undefined : JSON.stringify(keyboard.keyboard)
-    if (now !== shown) {
-      state.shortcutTopics ??= {}
-      if (now === undefined) delete state.shortcutTopics[key]
-      else state.shortcutTopics[key] = now
-      await persistState()
-    }
+    state.shortcutTopics ??= {}
+    if (wanted === undefined) delete state.shortcutTopics[key]
+    else state.shortcutTopics[key] = wanted
+    await persistState()
     return result
   }
 
   /** Whether a topic still has to get the chat's current shortcut buttons. */
   function lacksShortcuts(chatId, threadId) {
     const keyboard = shortcutKeyboard(shortcutsOf(config, chatId))
-    return keyboard !== undefined && state.shortcutTopics?.[`${chatId}:${threadId ?? 0}`] !== JSON.stringify(keyboard.keyboard)
+    return keyboard !== undefined && state.shortcutTopics?.[`${chatId}:${threadId ?? 0}`] !== JSON.stringify(keyboard)
   }
 
   /**

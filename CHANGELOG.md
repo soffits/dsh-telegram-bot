@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.28.1
+
+- The `chatShortcuts` button no longer keeps a row under the message box for good. It can be folded away, the keyboard icon in the message box opens it again, and later answers leave it folded. Topics that have the old button get the new one with their next answer.
+
 ## 0.28.0
 
 - `chatShortcuts`: a word a chat can send with one tap, from a button under its message box or a command in its own menu. Other chats see neither, and answers stream as before.

@@ -31,8 +31,13 @@ export function shortcutFor(shortcuts, text) {
   return shortcuts.find((entry) => (entry.command.length > 0 && said === `/${entry.command}`) || said === entry.text.trim().toLowerCase())
 }
 
-/** @returns the persistent reply keyboard for these shortcuts, or undefined when none has a button. */
+/**
+ * The person can fold the buttons away, and an icon in the message box opens
+ * them again. Not `one_time_keyboard`: Telegram for iOS drops that icon after
+ * the first press.
+ * @returns the reply keyboard for these shortcuts, or undefined when none has a button.
+ */
 export function shortcutKeyboard(shortcuts) {
   const buttons = shortcuts.filter((entry) => entry.button).map((entry) => ({ text: entry.text.trim() }))
-  return buttons.length === 0 ? undefined : { keyboard: [buttons], is_persistent: true, resize_keyboard: true }
+  return buttons.length === 0 ? undefined : { keyboard: [buttons], resize_keyboard: true }
 }

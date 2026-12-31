@@ -137,7 +137,7 @@ The token field only reports whether a token is configured. A token supplied thr
 
 - `text` is the button's label and what is sent. `button: false` leaves the button out.
 - `command` (optional) puts `/skip` at the top of that chat's command menu. Pick a name the bot doesn't use.
-- Telegram can't edit a message that carries such a button, so live drafts never do: answers stream as usual, and once per topic a finished answer is sent anew in place of its draft, without a sound, to bring the button. From then on it stays.
+- Telegram can't edit a message that carries such a button, so live drafts never do: answers stream as usual, and once per topic a finished answer is sent anew in place of its draft, without a sound, to bring the button. From then on it stays: the person can fold it away, and the keyboard icon in the message box opens it again.
 - Pressed in All, the word goes to the topic whose answer came last.
 
 What the word means is up to the agent; [dsh-message-context](https://github.com/soffits/dsh-message-context) can put a fixed line next to it (`phrases`).

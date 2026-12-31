@@ -6,7 +6,7 @@ import { shortcutFor, shortcutKeyboard } from '../src/shortcuts.js'
 import { start, wait } from './fakes.js'
 
 const SKIP = { text: 'skip', button: true, command: 'skip', description: 'Leave the question to the agent' }
-const KEYBOARD = { keyboard: [[{ text: 'skip' }]], is_persistent: true, resize_keyboard: true }
+const KEYBOARD = { keyboard: [[{ text: 'skip' }]], resize_keyboard: true }
 const bodies = (run, method) => run.telegram.calls.filter((call) => call.method === method).map((call) => call.body)
 const said = (agent) => agent.received.map((message) => message.content.filter((block) => block.type === 'text').map((block) => block.text).join('\n'))
 
@@ -92,7 +92,21 @@ test('the first finished answer brings the button, and streaming stays the same'
   assert.ok(plain.first.filter((call) => call.method === 'editMessageText').length > 1, 'the comparison streamed')
   assert.deepEqual(shown(first.slice(0, -2)), shown(plain.first.slice(0, -1)), 'the first answer streams as it does without shortcuts')
   assert.deepEqual(shown(second), shown(plain.second), 'and later ones are the same to the end')
-  assert.deepEqual(state.shortcutTopics, { '100:7001': JSON.stringify(KEYBOARD.keyboard) })
+  assert.deepEqual(state.shortcutTopics, { '100:7001': JSON.stringify(KEYBOARD) })
+})
+
+test('a topic with the older keyboard gets the current one once, and nothing opens it again', async () => {
+  const run = await start({ chatShortcuts: { 100: [SKIP] } }, { shortcutTopics: { '100:7001': JSON.stringify(KEYBOARD.keyboard) }, threads: { '100:7001': 'session-x' } })
+  try {
+    await wait(300)
+    for (const text of ['news', 'more news', 'long news '.repeat(1000)]) await run.host.provided.telegramTopics.send({ to: 7001, text })
+    const sent = bodies(run, 'sendMessage').filter((body) => body.message_thread_id === 7001)
+    assert.ok(sent.length > 3)
+    assert.deepEqual(sent.map((body) => body.reply_markup), [KEYBOARD, ...sent.slice(1).map(() => undefined)])
+    assert.deepEqual((await run.readState()).shortcutTopics, { '100:7001': JSON.stringify(KEYBOARD) })
+  } finally {
+    run.stop()
+  }
 })
 
 test('a chat without shortcuts gets no button and no menu of its own', async () => {
@@ -129,7 +143,7 @@ test('a press reaches the session as the word, from its topic or from All', asyn
 })
 
 test('removing the shortcuts takes the menu and the buttons away', async () => {
-  const run = await start({}, { shortcutMenus: ['100'], shortcutTopics: { '100:7001': JSON.stringify(KEYBOARD.keyboard) }, threads: { '100:7001': 'session-x' } })
+  const run = await start({}, { shortcutMenus: ['100'], shortcutTopics: { '100:7001': JSON.stringify(KEYBOARD) }, threads: { '100:7001': 'session-x' } })
   try {
     await wait(300)
     assert.ok(bodies(run, 'deleteMyCommands').some((body) => body.scope.type === 'chat' && body.scope.chat_id === 100))
